@@ -29,7 +29,7 @@ setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
 SAFE_FAILURE = '试听生成失败，请稍后重试'
 BUSY = '已有试听正在生成，请等它完成后再试'
-ENGINE_ERROR = '配音引擎只能选择 Qwen（原配音）或 Vox（新配音·试用）'
+ENGINE_ERROR = '配音引擎支持 Vox（本地）或 豆包（云端·火山引擎）'
 SECRET = 'TEST_ONLY credential sk_FAKE internal host 192.0.2.10'
 
 
@@ -103,7 +103,7 @@ def test_preview_untrusted_errors_are_fixed_even_for_allowlisted_text(svc, kind,
 @pytest.mark.parametrize('body,expected', [
     ({'engine': 'other'}, ENGINE_ERROR),
     ({'engine': 'vox', 'voice': 'other'}, 'Vox 声音不可用：请选内置声音，或把音频放进克隆文件夹后刷新列表'),
-    ({'engine': 'qwen', 'voice': 'other'}, 'Qwen 说话人无效'),
+    ({'engine': 'doubao', 'voice': 'bad voice!'}, '豆包音色 ID 只能由字母、数字、下划线和短横线组成（3–80 位）'),
     ({'speed': True}, '语速需在 0.85–1.5 之间'),
     ({'text': []}, '预览文字无效'),
     ({'python': 'untrusted'}, '预览请求只支持引擎、声音、文字和语速'),

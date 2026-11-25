@@ -103,15 +103,28 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             # A worker can return even an allowlisted phrase. Only fixed
             # messages raised at these controlled validation sites are public.
             controlled={
-                '配音引擎只能选择 Qwen（原配音）或 Vox（新配音·试用）',
+                '配音引擎支持 Vox（本地）或 豆包（云端·火山引擎）',
                 'Vox 声音不可用：请选内置声音，或把音频放进克隆文件夹后刷新列表', 'Qwen 说话人无效',
+                '豆包音色无效：请选内置音色，或填控制台音色库里的 speaker ID',
+                '豆包音色 ID 只能由字母、数字、下划线和短横线组成（3–80 位）',
+                '豆包配音还没配密钥：在「配音」里点「豆包设置」，填 API Key，或填旧版控制台的 AppID + Access Token',
+                '豆包接口地址无效：只填 https:// 开头的服务地址，不要带参数',
+                '豆包接口地址必须是 HTTPS（本机地址除外）',
+                '豆包资源版本无效：应为 seed-tts-2.0 / seed-tts-1.0 / seed-icl-2.0 / seed-icl-1.0',
+                '豆包密钥文件损坏，请在「豆包设置」里重新保存一次',
+                '豆包配音文字为空', '单句不能超过 2000 字，请先断句',
+                '豆包配音输出必须是 24kHz 单声道 PCM16', '豆包配音输出为空',
+                '豆包配音鉴权失败：请检查 API Key，或 AppID + Access Token 是否配对',
+                '豆包配音调用太频繁或额度用完，请稍后再试',
+                '豆包配音返回的音频片段无法解码，请重试',
+                '连不上豆包配音服务，请确认这台电脑能访问 openspeech.bytedance.com',
                 '预览请求格式无效', '预览请求只支持引擎、声音、文字和语速',
                 '预览文字无效', '语速需在 0.85–1.5 之间',
                 'Vox 试用环境未安装，请先运行可选的 install-vox.ps1',
                 'Vox 模型未就绪，请先运行可选的 install-vox.ps1',
                 'Vox 缓存目录未配置，请联系管理员完成试用配置',
-                'Qwen 配音环境未就绪，请检查原配音配置',
-                'Qwen 配音模型未就绪，请检查原配音配置',
+                'Qwen 配音环境已下线，请把配音引擎改为 Vox',
+                'Qwen 配音模型已删除，请把配音引擎改为 Vox',
                 '配音目录不能使用符号链接或重解析点',
                 '已有试听正在生成，请等它完成后再试',
                 '预览身份无效', '预览音频需要有效指纹', '预览音频指纹不匹配',
@@ -132,7 +145,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             while tb is not None and tb.tb_next is not None:tb=tb.tb_next
             if isinstance(e, KeyError):
                 message='试听不存在或已过期'
-            elif isinstance(e,ServiceError) and (str(e).startswith('显卡') or str(e).startswith('GPU preflight')):
+            elif isinstance(e,ServiceError) and (str(e).startswith('显卡') or str(e).startswith('GPU preflight') or str(e).startswith('豆包')):
                 message=str(e)
             elif tb is not None and tb.tb_frame.f_code in origins.get(type(e),set()) and str(e) in controlled:
                 message=str(e)
@@ -156,7 +169,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if u.path=='/api/roots':
                 roots=[]
                 for i,r in enumerate(svc.cfg.nas_roots):
-                    rs=str(r).rstrip('/\\');tail=rs.replace('/','\\').split('\\')[-1] or rs
+                    # 用 Path.name 取末级目录名：Windows 反斜杠与 POSIX 斜杠都能正确处理。
+                    tail=Path(str(r)).name or str(r).rstrip('/\\')
                     roots.append({'id':i,'name':tail,'path':str(r)})
                 return self._json(roots)
             if u.path=='/api/ai-settings':return self._json(svc.ai_settings())
@@ -194,6 +208,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self.end_headers();self.wfile.write(raw[start:end+1]);return
 
             if u.path=='/api/vox-voices':return self._json(svc.vox_voices())
+            if u.path=='/api/doubao-voices':return self._json(svc.doubao_voices())
+            if u.path=='/api/doubao-settings':return self._json(svc.doubao_voice_settings())
             if u.path.startswith('/api/voice-preview/'):
                 pid=u.path.rsplit('/',1)[-1];p,meta=svc.preview_audio(pid,(q.get('sha256') or [None])[0])
                 # Hash and length are checked on the exact immutable bytes
@@ -314,6 +330,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if parts[-1]=='open-folder':return self._json(svc.open_folder(pid,body.get('job_id')))
             if u.path=='/api/retrieval':return self._json(svc.retrieve(body['product_id'],body.get('text','')))
             if u.path=='/api/ai-settings':return self._json(svc.set_ai_settings(body))
+            if u.path=='/api/doubao-settings':return self._json(svc.set_doubao_voice_settings(body))
             if u.path=='/api/prefs':return self._json(svc.set_prefs(body))
             if u.path=='/api/voice-preview':return self._json(svc.preview_voice(body),202)
             self.send_error(404)

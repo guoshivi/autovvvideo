@@ -99,7 +99,7 @@ if(-not $fdkExe -or (Hash $fdkExe.FullName) -ne $manifest.assets.fdkaac.executab
 $uv=Join-Path $Root 'tools\uv.exe';$env:UV_CACHE_DIR=Join-Path $Root '.uv-cache';$env:UV_PYTHON_INSTALL_DIR=Join-Path $Root '.uv-python'
 & $uv python install $manifest.python_version --install-dir $env:UV_PYTHON_INSTALL_DIR;if($LASTEXITCODE -ne 0){Fail 'uv Python installation failed'}
 $basePython=Get-ChildItem -Path $env:UV_PYTHON_INSTALL_DIR -Filter python.exe -Recurse | Select-Object -First 1;if(-not $basePython){Fail 'uv did not install a Python executable'}
-foreach($envName in @('embedding','tts')){
+foreach($envName in @('embedding')){  # legacy Qwen(tts) env retired
     $venv=Join-Path $Root ('.runtime\'+$envName);$venvPy=Join-Path $venv 'Scripts\python.exe'
     if(-not (Test-Path -LiteralPath $venvPy)){& $uv venv --python $basePython.FullName $venv;if($LASTEXITCODE -ne 0){Fail "uv venv failed for $envName"}}
     $req=Join-Path $Root ('requirements-'+$envName+'.txt');& $uv pip install --python $venvPy --requirement $req --index-url 'https://pypi.org/simple';if($LASTEXITCODE -ne 0){Fail "dependency installation failed for $envName"}
@@ -112,7 +112,7 @@ import hashlib,json,sys
 from pathlib import Path
 from huggingface_hub import snapshot_download
 root=Path(sys.argv[1]); manifest=json.loads((root/'deploy'/'dependencies.json').read_text(encoding='utf-8-sig'))
-for name,target in (('embedding',root/'models'/'embedding'),('tts',root/'models'/'tts')):
+for name,target in (('embedding',root/'models'/'embedding'),):  # legacy Qwen model retired
     spec=manifest['assets']['models'][name]; target.mkdir(parents=True,exist_ok=True)
     snapshot_download(repo_id=spec['repo_id'],revision=spec['revision'],local_dir=str(target))
     for rel,digest in spec['files_sha256'].items():

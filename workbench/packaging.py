@@ -138,7 +138,7 @@ _ICON_FAMILIES = {
     'bell': ('bell', 'clock', 'tag'), 'tag': ('tag', 'coin', 'ribbon'),
     'coin': ('coin', 'money', 'purse'), 'chain': ('chain', 'shield', 'muscle'),
     'handbag': ('handbag', 'purse', 'gift'), 'purse': ('purse', 'coin', 'money'),
-    'heart': ('heart', 'clap'), 'thumb': ('thumb', 'clap'),
+    'heart': ('heart', 'clap'), 'thumb': ('thumbs_up', 'clap'),
 }
 _ICON_FAMILIES.update({
     'shopping_cart': ('shopping_cart', 'shopping_bags'),
@@ -148,7 +148,7 @@ _ICON_FAMILIES.update({
     'credit_card': ('credit_card', 'money_bag', 'money_wings'),
     'receipt': ('receipt', 'money_bag', 'money_wings'),
     'package': ('package', 'briefcase'),
-    'delivery_truck': ('delivery_truck'),
+    'delivery_truck': ('delivery_truck', 'package', 'truck'),
     'gem_stone': ('gem_stone', 'handbag_new', 'clutch_bag'),
     'coin': ('coin', 'money_bag', 'money_wings'),
     'chart_up': ('chart_up', 'chart_down', 'bar_chart'),
@@ -188,7 +188,7 @@ _ICON_FAMILIES.update({
     'lemon': ('lemon', 'leafy_green', 'green_apple'),
     'honey_pot': ('honey_pot', 'leafy_green', 'green_apple'),
     'sleeping_face': ('sleeping_face', 'stopwatch', 'alarm_clock'),
-    'sparkles': ('sparkles'),
+    'sparkles': ('sparkles', 'sparkle', 'star_glow'),
     'red_heart': ('red_heart', 'lipstick', 'nail_polish'),
     'fire_new': ('fire_new', 'rocket'),
     'party_popper': ('party_popper', 'fireworks', 'theater'),
@@ -204,9 +204,9 @@ _ICON_FAMILIES.update({
     'heart_eyes': ('heart_eyes', 'lipstick', 'nail_polish'),
     'thinking': ('thinking', 'question_red'),
     'screaming': ('screaming', 'exclaim_red', 'prohibited'),
-    'crying': ('crying'),
-    'check_mark': ('check_mark'),
-    'cross_mark': ('cross_mark'),
+    'crying': ('crying', 'screaming', 'exclaim_red'),
+    'check_mark': ('check_mark', 'check', 'clap'),
+    'cross_mark': ('cross_mark', 'prohibited', 'exclaim_red'),
     'question_red': ('question_red', 'thinking'),
     'exclaim_red': ('exclaim_red', 'screaming', 'prohibited'),
     'prohibited': ('prohibited', 'screaming', 'exclaim_red'),
@@ -255,7 +255,14 @@ _FLOWER_FAMILIES = {
 
 
 def _pick(options, seed, salt):
-    if len(options) <= 1:
+    """Pick one option. A bare string means one choice, never one character."""
+    if isinstance(options, str):
+        options = (options,)
+    else:
+        options = tuple(options or ())
+    if not options:
+        return None
+    if len(options) == 1:
         return options[0]
     h = hashlib.sha256(f'{seed}|{salt}'.encode('utf8')).digest()
     return options[h[0] % len(options)]
@@ -264,7 +271,10 @@ def _pick(options, seed, salt):
 def _diversify(plan, seed, flower_locked=False):
     """Give every job a different but still menu-valid combination."""
     for n, row in enumerate(plan.get('stickers') or []):
-        row['icon'] = _pick(_ICON_FAMILIES.get(row['icon'], (row['icon'],)), seed, f'st{n}')
+        icon = row.get('icon')
+        picked = _pick(_ICON_FAMILIES.get(icon, (icon,)), seed, f'st{n}')
+        # Never let a typo or a bad family entry leak past the menu.
+        row['icon'] = picked if picked in ICONS else icon
         if hashlib.sha256(f'{seed}|side{n}'.encode()).digest()[1] & 1:
             row['side'] = 'left' if row.get('side') == 'right' else 'right'
     for n, row in enumerate(plan.get('flower') or []):
@@ -395,6 +405,44 @@ def _validate_flower(lines, raw, density='normal'):
     return rows
 
 
+def sanitize_stickers(lines, raw):
+    """Keep only rows that can actually render, without re-applying the density cap.
+
+    Used when a plan is reloaded from disk, so an old or hand-edited cache can
+    never hand ffmpeg a sticker name that has no asset.
+    """
+    count = len(lines)
+    seen, rows = set(), []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        line = _int(item.get('line'))
+        icon = item.get('icon')
+        if line is None or not 1 <= line <= count or icon not in ICONS or line in seen:
+            continue
+        seen.add(line)
+        rows.append({'line': line, 'icon': icon,
+                     'at': item.get('at') if item.get('at') in ('start', 'end') else 'start',
+                     'side': item.get('side') if item.get('side') in ('left', 'right') else 'right'})
+    return rows
+
+
+def sanitize_sfx(lines, raw, sticker_lines):
+    """Keep only sound cues that exist in the menu and point at a real line."""
+    count = len(lines)
+    rows = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        line = _int(item.get('line'))
+        if line is None or not 1 <= line <= count or item.get('sound') not in SOUNDS:
+            continue
+        if line not in sticker_lines and not re.search(r'\d', lines[line - 1]):
+            continue
+        rows.append(item)
+    return rows
+
+
 def validate(lines, data, flower_density='normal'):
     if not isinstance(data, dict):
         return {'highlights': [[] for _ in lines], 'stickers': [], 'sfx': [], 'flower': []}
@@ -457,6 +505,8 @@ def plan(lines, name, base_url, api_key, model, timeout=60, want_highlights=True
         plan = _diversify(plan, seed, flower_locked=flower_style in flower_text.STYLES)
     if not want_highlights: plan['highlights'] = [[] for _ in lines]
     if not want_stickers: plan['stickers'] = []
+    else:
+        plan['stickers'] = [row for row in plan.get('stickers') or [] if row.get('icon') in ICONS]
     if not want_flower: plan['flower'] = []
     if not want_sfx: plan['sfx'] = []
     return plan

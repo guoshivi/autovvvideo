@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import workbench.service as _svc
+_svc._GPU_PREFLIGHT_STRICT = True  # 固定走 Windows/CUDA 的严格预检契约
+
 from workbench.service import (ServiceError, _parse_smi_rows, _gpu_busy_reason,
                                _gpu_preflight_once, gpu_preflight,
                                _GPU_BUSY_MEM_MB, _GPU_BUSY_UTIL)

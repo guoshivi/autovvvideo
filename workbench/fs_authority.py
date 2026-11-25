@@ -106,11 +106,54 @@ def authorized_ancestors(path, root):
         except FileNotFoundError: pass
     return p
 
-def verify_lease(path, expected):
-    actual=identity_chain(path)
-    if tuple(tuple(x) for x in expected or ()) and actual!=tuple(tuple(x) for x in expected):
+def _dev_shift_matches(expected, actual):
+    """True when the only difference is a volume renumbering that kept every inode.
+
+    macOS changes APFS volume device numbers on reboot, so a lease captured
+    before a restart can never byte-match afterwards.  Accept the shift only
+    when every entry keeps its path, inode and mode and the chain keeps the
+    same volume layout (which levels sit on the same device) -- a real ancestor
+    swap changes inodes instead.
+    """
+    if len(expected) != len(actual):
+        return False
+    for old, new in zip(expected, actual):
+        if (old[0], int(old[2]), int(old[3])) != (new[0], int(new[2]), int(new[3])):
+            return False
+    layout_exp = tuple(int(row[1]) == int(expected[0][1]) for row in expected)
+    layout_act = tuple(int(row[1]) == int(actual[0][1]) for row in actual)
+    return layout_exp == layout_act
+
+
+def verify_lease(path, expected, allow_dev_shift=False):
+    actual = identity_chain(path)
+    exp = tuple(tuple(x) for x in expected or ())
+    act = tuple(tuple(x) for x in actual)
+    if exp and act != exp:
+        if allow_dev_shift and _dev_shift_matches(exp, act):
+            return actual
         raise AuthorityError('ancestor identity lease changed')
     return actual
+
+
+def lease_matches(path, lease):
+    """Compare a persisted capture_lease() dict against the directory now.
+
+    Identity is judged at the inode level: a volume renumbering (macOS reboots
+    change APFS device numbers) still counts as the same directory, while an
+    ancestor swap -- different inodes behind the same paths -- does not.
+    """
+    if not isinstance(lease, dict) or not lease.get('chain'):
+        return False
+    try:
+        actual = identity_chain(path)
+        if lease.get('path') and Path(path).absolute() != Path(str(lease['path'])).absolute():
+            return False
+    except Exception:
+        return False
+    exp = tuple(tuple(x) for x in lease['chain'])
+    act = tuple(tuple(x) for x in actual)
+    return act == exp or _dev_shift_matches(exp, act)
 
 def _validate_windows_path(path):
     """Permit ordinary absolute drive/UNC paths, not ADS or device namespaces."""

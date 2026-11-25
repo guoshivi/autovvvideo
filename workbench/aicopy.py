@@ -238,19 +238,93 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise AIError('AI 接口重定向已拒绝，请填写最终 HTTPS 接口地址')
 
-def _post(url, payload, key, timeout=90):
-    req = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'),
+def _thinking_off(url, payload):
+    """给火山方舟的请求关掉深度思考。
+
+    seed 系列默认开启思考：断句实测 36.6 秒、只断 5 行；关掉后 1.3 秒、断 6 行。
+    文案任务是机械改写，思考既拖时间又容易过度加工，所以只在方舟域名上关闭。
+    返回 None 表示这条请求不需要/不能加这个字段。
+    """
+    if 'volces.com' not in str(url or ''):
+        return None
+    if not isinstance(payload, dict) or 'thinking' in payload:
+        return None
+    return dict(payload, thinking={'type': 'disabled'})
+
+
+def _post(url, payload, key, timeout=90, _allow_thinking_fallback=True):
+    body = _thinking_off(url, payload) or payload
+    req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'),
                                  headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
-        raise AIError(f'AI 服务返回错误（{e.code}），请检查接口、模型及账户额度') from None
+        # 个别接入点不认 thinking 字段（400）。这时退回不带的原始请求，
+        # 让用户至少能出结果，而不是拿到一个看不懂的参数错误。
+        if body is not payload and _allow_thinking_fallback and getattr(e, 'code', 0) == 400:
+            try:
+                peek = e.read()[:600].decode('utf-8', 'replace')
+            except Exception:
+                peek = ''
+            if 'thinking' in peek.lower():
+                return _post(url, payload, key, timeout=timeout, _allow_thinking_fallback=False)
+            raise AIError(_error_text_from(e.code, peek.encode('utf-8'))) from None
+        raise AIError(_http_error_text(e)) from None
     except AIError:
         raise
     except Exception as e:
-        raise AIError('连不上 AI 服务，请确认这台 Win 机可以上网') from e
+        # 超时和断网是两回事：超时是模型响应慢，说成「连不上网」会让人白折腾路由器。
+        if isinstance(e, TimeoutError) or 'timed out' in str(e).lower():
+            raise AIError(f'AI 响应超时（已等 {timeout} 秒）：这次模型处理得慢，请重试一次') from e
+        raise AIError('连不上 AI 服务，请确认这台电脑能上网') from e
+
+
+# 服务商错误码 → 用户能自己动手的说法。火山方舟的 ModelNotOpen 是 404，
+# 直接透出「404」会让人以为是地址填错了。
+_ERROR_HINTS = {
+    'ModelNotOpen': '这个模型还没开通：请到火山方舟控制台「开通管理」里开通该模型，或换一个已开通的模型 ID',
+    'InvalidEndpointOrModel.NotFound': '模型或接入点不存在：请确认模型 ID（或 ep- 开头的推理接入点）填写正确',
+    'AuthenticationError': '密钥无效或已失效：请重新填写密钥',
+    'AccountOverdueError': '账户欠费：请到服务商控制台充值后再试',
+    'QuotaExceeded': '账户额度不足：请到服务商控制台查看余额与限额',
+    'RateLimitExceeded': '请求太频繁：等几秒再试一次',
+    'InvalidParameter': '请求参数被服务商拒绝：请确认模型名与接口地址是同一家服务商',
+}
+
+
+def _http_error_text(exc):
+    try:
+        raw = exc.read()[:2000]
+    except Exception:
+        raw = b''
+    return _error_text_from(getattr(exc, 'code', 0), raw)
+
+
+def _error_text_from(code, raw):
+    code_text = None
+    if raw:
+        try:
+            body = json.loads(raw.decode('utf-8', 'replace'))
+            err = body.get('error') if isinstance(body, dict) else None
+            if isinstance(err, dict):
+                code_text = str(err.get('code') or '')
+                if not code_text and err.get('type'):
+                    code_text = str(err.get('type'))
+                for key, hint in _ERROR_HINTS.items():
+                    if code_text and (code_text == key or code_text.startswith(key)):
+                        return hint
+                detail = str(err.get('message') or '').strip()
+                if detail and len(detail) <= 120:
+                    return f'AI 服务返回错误（{code}）：{detail}'
+        except Exception:
+            pass
+    if code in (401, 403):
+        return 'AI 服务拒绝了这个密钥（401/403）：请检查密钥是否填对、是否已过期'
+    if code == 429:
+        return '请求太频繁或超出限额（429）：等几秒再试一次'
+    return f'AI 服务返回错误（{code}），请检查接口、模型及账户额度'
 
 def extract_text(payload):
     try:

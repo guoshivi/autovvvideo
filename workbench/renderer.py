@@ -37,6 +37,20 @@ def _probe_duration(ffprobe,path):
     r=subprocess.run([ffprobe,'-v','error','-show_entries','format=duration','-of','json',str(path)],capture_output=True,text=True,timeout=60)
     if r.returncode:raise ValueError(f'render/probe: {r.stderr[-300:]}')
     return float(json.loads(r.stdout)['format']['duration'])
+def _local_font(config,workdir):
+    """把配置字体复制成无空格 ASCII 文件名，供 drawtext 的 fontfile 使用。
+
+    Windows 版只有 msyh.ttc 这类纯 ASCII 名字，所以旧代码直接用了原文件名；
+    macOS 系统字体是 'Hiragino Sans GB.ttc' 这种带空格的，塞进 filtergraph
+    会被解析器截断，因此统一复制为 subs-font.ttc。
+    """
+    src=Path(getattr(config,'font_path','') or '')
+    name='subs-font'+(src.suffix or '.ttc')
+    dest=Path(workdir)/name
+    if not dest.exists():
+        try:shutil.copyfile(src,dest)
+        except OSError:return src.name
+    return name
 def _caption_vf(settings,caption_file,ass_file,font_file):
     """Legacy drawtext or the keyword-highlighted ASS track."""
     if ass_file:return 'ass='+str(ass_file)
@@ -152,10 +166,9 @@ def render_video(job,config,jobdir,cancel=None,progress=None,_voice_binding=None
             explicit_slice=bool(s.get('voice')) and s.get('sentence_gap_seconds') is not None and i<len(lines)-1
             pad_frames=(remaining-source_frames) if explicit_slice and 0<remaining-source_frames<=3 else 0
             nframes=source_frames+pad_frames;t=source_frames/30
-            dest=d/f'cut_{i:03d}_{turn:03d}.mp4';vf=_filter(s,None if s.get('beauty') else (str(cap) if cap else None),Path(config.font_path).name if cap and not s.get('beauty') else None,ass if (ass and not s.get('beauty')) else None,W,H)
+            dest=d/f'cut_{i:03d}_{turn:03d}.mp4';vf=_filter(s,None if s.get('beauty') else (str(cap) if cap else None),(_local_font(config,d) if cap and not s.get('beauty') else None),ass if (ass and not s.get('beauty')) else None,W,H)
             if pad_frames:vf+=f',tpad=stop_mode=clone:stop={pad_frames}'
-            # Copy font to controlled ASCII basename, avoiding path escaping in filtergraph.
-            if cap and not (d/Path(config.font_path).name).exists():shutil.copyfile(config.font_path,d/Path(config.font_path).name)
+            # 字体已由 _local_font 复制成无空格 ASCII 文件名，避免 filtergraph 转义问题。
             _command([config.ffmpeg,'-nostdin','-n','-v','error','-ss',f'{start:.6f}','-t',f'{t:.6f}','-i',str(p),'-vf',vf,'-an','-c:v','libx264','-preset','veryfast','-crf','20','-r','30','-frames:v',str(nframes),'-pix_fmt','yuv420p',str(dest)],d,config.max_stage_seconds,cancel)
             if not dest.is_file():raise ValueError(f'render/cut sentence={i} missing')
             if s.get('beauty'):
@@ -175,7 +188,7 @@ def render_video(job,config,jobdir,cancel=None,progress=None,_voice_binding=None
                     beauty_meta['encoded_path_used']=False;beauty_meta['subtitle_encoded']=bool(cap);beauty_reports.append(beauty_meta)
                     if cap:
                         captioned=d/f'captioned-{i:03d}-{turn:03d}.mp4'
-                        _command([config.ffmpeg,'-nostdin','-n','-v','error','-i',str(dest),'-vf',_caption_vf(s,str(cap),ass,Path(config.font_path).name),'-an','-c:v','libx264','-preset','veryfast','-crf','20','-r','30','-frames:v',str(nframes),'-pix_fmt','yuv420p',str(captioned)],d,config.max_stage_seconds,cancel)
+                        _command([config.ffmpeg,'-nostdin','-n','-v','error','-i',str(dest),'-vf',_caption_vf(s,str(cap),ass,_local_font(config,d)),'-an','-c:v','libx264','-preset','veryfast','-crf','20','-r','30','-frames:v',str(nframes),'-pix_fmt','yuv420p',str(captioned)],d,config.max_stage_seconds,cancel)
                         dest.unlink(missing_ok=True);captioned.replace(dest)
                     raw.unlink(missing_ok=True);req.unlink(missing_ok=True);rep.unlink(missing_ok=True)
                     local.append(dest);clips.append(dest);remaining-=nframes;turn+=1
@@ -183,7 +196,7 @@ def render_video(job,config,jobdir,cancel=None,progress=None,_voice_binding=None
                     cuts.append({'candidate_ref':{'source_sha256':c.get('source_sha256'),'index_id':c.get('index_id'),'source_start':start,'seconds':sec},'used_seconds':round(nframes/30,6),'frames':nframes,'output_start':round(cut_start,6),'output_end':round(cut_start+nframes/30,6)})
                     continue
                 beauty_out=d/f'beauty-final-{i:03d}-{turn:03d}.mp4'
-                tail_vf=_caption_vf(s,str(cap) if cap else None,ass,Path(config.font_path).name) or 'null'
+                tail_vf=_caption_vf(s,str(cap) if cap else None,ass,_local_font(config,d)) or 'null'
                 _command([config.ffmpeg,'-nostdin','-n','-v','error','-i',str(raw),'-vf',tail_vf,'-an','-c:v','libx264','-preset','veryfast','-crf','20','-r','30','-frames:v',str(nframes),'-pix_fmt','yuv420p',str(beauty_out)],d,config.max_stage_seconds,cancel)
                 dest.unlink(missing_ok=True);beauty_out.replace(dest)
                 beauty_meta['encoded_path_used']=True;beauty_reports.append(beauty_meta)
@@ -291,7 +304,7 @@ def _encode_mux(config,draft,master,phase,attempt,cancel):
     final=attempt/'final.mp4';_command([config.ffmpeg,'-nostdin','-n','-v','error','-i',str(draft),'-itsoffset',str(-phase/24000),'-i',str(audio),'-map','0:v:0','-map','1:a:0','-c','copy','-movflags','+faststart',str(final)],attempt,config.max_stage_seconds,cancel)
     return final
 
-def encode_with_phase_retry(config,draft,master,timeline,voice_wavs,jobdir,mode,cancel=None,eos_receipts=None,source_receipts=None,frozen_voice_pcm=None,expected_engine='qwen',sentence_gap_seconds=None,width=1080,height=1920,voice_gain=1.0):
+def encode_with_phase_retry(config,draft,master,timeline,voice_wavs,jobdir,mode,cancel=None,eos_receipts=None,source_receipts=None,frozen_voice_pcm=None,expected_engine='vox',sentence_gap_seconds=None,width=1080,height=1920,voice_gain=1.0):
     failures=[]
     for phase in PHASE_PREFIXES:
         if cancel and cancel():raise Cancelled('codec/cancel')
@@ -370,9 +383,11 @@ def _apply_flower(config,draft,flower,timeline,bottom,d,cancel,width=1080,height
     return out
 
 def _apply_stickers(config,draft,stickers,timeline,bottom,d,cancel,width=1080,height=1920):
-    windows=_sticker_windows(stickers,timeline)
-    if not windows:return draft
     assets=Path(__file__).parent/'assets'/'stickers'
+    windows=_sticker_windows(stickers,timeline)
+    # A missing asset must cost one sticker, never the whole render.
+    windows=[w for w in windows if w[0] and (assets/f'{w[0]}.png').is_file()]
+    if not windows:return draft
     size=round(width*0.16)
     total=round(timeline[-1]['end']*30)
     args=[config.ffmpeg,'-nostdin','-y','-v','error','-i',str(draft)]
@@ -433,7 +448,7 @@ def _apply_brand(config,draft,settings,d,cancel,width=1080):
     return out
 
 
-def _mix_sfx(master,sfx,timeline,stickers):
+def _mix_sfx(master,sfx,timeline,stickers,voice_lens=None):
     if not sfx:return master
     at={int(s.get('line') or 0):s.get('at') for s in stickers or []}
     out=np.array(master,copy=True)
@@ -446,7 +461,20 @@ def _mix_sfx(master,sfx,timeline,stickers):
         if not path.is_file():raise ValueError(f"render/sfx missing {item.get('sound')}")
         with wave.open(str(path),'rb') as f:
             pcm=np.frombuffer(f.readframes(f.getnframes()),dtype='<i2').astype(np.float64)/32768.0
-        t=timeline[i]['start'] if at.get(i+1)!='end' else max(timeline[i]['start'],timeline[i]['end']-0.4)
+        t=timeline[i]['start']
+        if at.get(i+1)=='end':
+            # Anchor "end" sfx so it finishes just before the voice file ends.
+            # The QA pad window starts at voice_end+480 and must stay silent;
+            # a slot-end anchor spills the sfx tail into it and fails the
+            # frozen RMS gate by a hair whenever the spill is a thin sliver
+            # (short sfx, quiet decay) that cannot lift the mixed-mode limit.
+            slot_end=timeline[i]['end']-0.4
+            if voice_lens is not None and i<len(voice_lens) and voice_lens[i]>0:
+                voice_end=(round(float(timeline[i]['start'])*24000)+int(voice_lens[i]))/24000.0
+                t=voice_end-float(len(pcm))/24000.0-0.15
+                t=min(slot_end,max(timeline[i]['start'],t))
+            else:
+                t=max(timeline[i]['start'],slot_end)
         pos=round(t*24000)
         gain=10**(float(item.get('gain') or -6)/20)
         seg=pcm*gain
@@ -471,8 +499,9 @@ def render_job(job,config,jobdir,cancel=None,progress=None):
     sfx_on=bool(job.get('sfx')) and s.get('sfx_enabled',True)
     vgain=max(0.0,min(1.0,float(s.get('voice_volume',1.0))))
     mix_voice=voice_master*vgain if s['voice'] else voice_master
-    master=_mix_sfx(mix_voice,job['sfx'],timeline,job.get('stickers')) if sfx_on else mix_voice
-    engine=s.get('voice_engine','qwen')
+    voice_lens=[len(p) for p in frozen_pcm] if s['voice'] and any(len(p) for p in frozen_pcm) else None
+    master=_mix_sfx(mix_voice,job['sfx'],timeline,job.get('stickers'),voice_lens) if sfx_on else mix_voice
+    engine=s.get('voice_engine','vox')
     gap_kw={} if s.get('sentence_gap_seconds') is None else {'sentence_gap_seconds':s.get('sentence_gap_seconds')}
     eos_receipts=[v.get('eos') for v in receipts] if s['voice'] else None
     if s['voice']:
@@ -510,7 +539,7 @@ def render_job(job,config,jobdir,cancel=None,progress=None):
     else:final,report=encode_with_phase_retry(config,draft,master,timeline,wavs if s['voice'] else None,d/'final-codec',mode,cancel,eos_receipts,receipts if s['voice'] else None,frozen_pcm if s['voice'] else None,engine,**gap_kw,width=W,height=H,voice_gain=vgain)
     if s['voice']:
         _assert_voice_sources(wavs,receipts)
-    report['timeline']=timeline;report['source_index_id']=job['index_id'];report['input_sha256']=job['input_sha256'];report['voice_wav_sha256']=[v['sha256'] for v in receipts];report['bgm_sha256']=job.get('bgm_sha256');report['eos_receipts']=eos_receipts;report['voice_engine']=engine;report['voice_completion']='natural_stop' if s['voice'] else 'not_applicable'
+    report['timeline']=timeline;report['source_index_id']=job['index_id'];report['input_sha256']=job['input_sha256'];report['voice_wav_sha256']=[v['sha256'] for v in receipts];report['bgm_sha256']=job.get('bgm_sha256');report['eos_receipts']=eos_receipts;report['voice_engine']=engine;report['voice_completion']=({'vox':'natural_stop','doubao':'cloud_complete'}.get(engine,'natural_stop') if s['voice'] else 'not_applicable')
     report['speed']=s.get('speed',1.0)
     if 'sentence_gap_seconds' in s:report['sentence_gap_seconds']=s.get('sentence_gap_seconds')
     if mix_fit:report['mix_fit']=mix_fit
@@ -536,7 +565,9 @@ def export_validated(local_file,nas_root,job_id,report,authorization=None,cover_
     root_chain=identity_chain(root)
     if authorization is not None:
         if authorization.get('path') and Path(authorization['path']).absolute()!=root:raise ValueError('export selection path changed')
-        verify_lease(root,authorization.get('chain',()))
+        # The authorization chain was captured when the user picked the
+        # folder, possibly before a reboot; only inode changes are hostile.
+        verify_lease(root,authorization.get('chain',()),allow_dev_shift=True)
     base=dest_name if dest_name else f'job-{job_id}'
     destdir=root/base
     if destdir.exists():
@@ -626,7 +657,7 @@ def export_numbered(local_file,out_root,report,short_title,authorization=None,no
     root_chain=identity_chain(root)
     if authorization is not None:
         if authorization.get('path') and Path(authorization['path']).absolute()!=root:raise ValueError('export selection path changed')
-        verify_lease(root,authorization.get('chain',()))
+        verify_lease(root,authorization.get('chain',()),allow_dev_shift=True)
     short=_safe_segment(short_title);t_dir=root/short;d_dir=t_dir/(now or datetime.now()).strftime('%Y%m%d')
     parent=root;chain=root_chain
     for child in (t_dir,d_dir):

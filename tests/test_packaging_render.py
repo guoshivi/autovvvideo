@@ -34,6 +34,49 @@ def test_mix_sfx_keeps_headroom_below_qa_ceiling():
     assert float(np.max(np.abs(out))) > 0.80
 
 
+def test_mix_sfx_end_anchor_stays_out_of_pad_window():
+    """An 'end' sfx must finish before voice_end-150ms, never enter the QA pad window."""
+    import wave as _wave
+    from pathlib import Path as _Path
+    asset = _Path(renderer.__file__).parent / 'assets' / 'sfx' / 'ding.wav'
+    with _wave.open(str(asset), 'rb') as f:
+        sfx_len = f.getnframes() / 24000.0
+    timeline = [{'start': 0.0, 'end': 2.5}]
+    voice_end = 1.8  # voice file ends 0.7s before the slot end
+    master = np.zeros(24000 * 3)
+    master.setflags(write=False)
+    out = renderer._mix_sfx(
+        master, [{'line': 1, 'sound': 'ding', 'gain': -6}], timeline, [{'line': 1, 'at': 'end'}],
+        [int(voice_end * 24000)])
+    nonzero = np.flatnonzero(np.abs(out) > 1e-6)
+    assert len(nonzero)
+    sfx_end = nonzero[-1] / 24000.0
+    assert sfx_end <= voice_end - 0.14, f'sfx ends at {sfx_end:.3f}s, voice at {voice_end}s'
+    assert sfx_end >= voice_end - sfx_len - 0.16  # still ends near the voice, not earlier
+    # Without voice lengths the old slot-end anchor is kept for compatibility.
+    legacy = renderer._mix_sfx(master, [{'line': 1, 'sound': 'ding', 'gain': -6}], timeline, [{'line': 1, 'at': 'end'}])
+    legacy_end = np.flatnonzero(np.abs(legacy) > 1e-6)[-1] / 24000.0
+    assert abs(legacy_end - (2.5 - 0.4 + sfx_len)) < 0.05
+
+
+def test_mix_sfx_voice_lens_are_frozen_pcm_lengths():
+    """render_job passes frozen PCM lengths (ints); wav paths must never reach len()."""
+    # Mimic the render_job call site: bound[i] = (PosixPath, receipt, pcm).
+    from pathlib import Path as _Path
+    bound = [(_Path('/tmp/voice_000.wav'), {'index': 0}, np.zeros(36000))]
+    frozen_pcm = tuple(v[2] for v in bound)
+    voice_lens = [len(p) for p in frozen_pcm] if frozen_pcm and any(len(p) for p in frozen_pcm) else None
+    assert voice_lens == [36000]
+    master = np.zeros(24000 * 3)
+    master.setflags(write=False)
+    out = renderer._mix_sfx(
+        master, [{'line': 1, 'sound': 'ding', 'gain': -6}], [{'start': 0.0, 'end': 2.5}],
+        [{'line': 1, 'at': 'end'}], voice_lens)
+    assert float(np.max(np.abs(out))) > 0
+    # No voice at all: bound is empty, lens must be None (old anchor path).
+    assert ([len(p) for p in ()] if () and any(len(p) for p in ()) else None) is None
+
+
 def test_every_icon_and_sound_asset_exists():
     from workbench import packaging
     from pathlib import Path

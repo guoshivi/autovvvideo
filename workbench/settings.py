@@ -3,13 +3,14 @@ from pathlib import Path
 from typing import Optional
 import math
 from .voice_engines import is_clone_voice_id
+from .voice_engines import DOUBAO_VOICE_RE as _DOUBAO_VOICE_RE
 from .pronunciation import normalize_rules
 from .subtitles import SUBTITLE_STYLES
 from .flower_text import STYLES as FLOWER_STYLES
 
 _DEDUP={'off','light','double'}
 _SPEAKERS={'Serena','Vivian','Uncle_Fu','Ryan','Aiden','Ono_Anna','Sohee','Eric','Dylan'}
-_VOICE_ENGINES={'qwen','vox'}
+_VOICE_ENGINES={'vox','doubao'}
 _VOX_VOICES={'natural_female','bright_female','calm_male','story_female'}
 _COVER_MODES={'auto','frame','file'}
 _CARD_KINDS={'image','video'}
@@ -44,19 +45,23 @@ def _check_cover(v):
 
 @dataclass(frozen=True)
 class ProductionSettings:
-    voice:bool=False;speaker:str='Serena';voice_engine:str='qwen';vox_voice:str='natural_female';subtitles:bool=True;subtitle_size:int=54;subtitle_bottom:int=380;subtitle_border:int=3;subtitle_style:str='classic';highlight_source:str='ai';subtitle_highlight:bool=True;sticker_enabled:bool=True;sfx_enabled:bool=True;flower_enabled:bool=True;flower_style:str='auto';flower_density:str='high';bgm:bool=False;bgm_path:str='';bgm_volume:float=0.20;dedup:str='off';beauty:bool=False;beauty_strength:float=0.25;visual_filter:str='original';visual_filter_strength:float=0.35;speed:float=1.0;sentence_gap_seconds:Optional[float]=None;target_seconds:int=0;shot_reuse:int=1;cover:Optional[dict]=None;intro:Optional[dict]=None;outro:Optional[dict]=None;width:int=1080;height:int=1920;fps:int=30;codec:str='h264';logo_enabled:bool=False;logo_path:str='';logo_sha256:str='';logo_pos:str='tr';logo_scale:float=0.16;logo_opacity:float=0.9;watermark_enabled:bool=False;watermark_text:str='';watermark_pos:str='br';watermark_size:int=36;watermark_opacity:float=0.6;voice_volume:float=1.0;pronunciations:Optional[list]=None;subtitle_overrides:Optional[list]=None;overlay_enabled:bool=False;overlay_images:Optional[list]=None
+    voice:bool=False;speaker:str='Serena';voice_engine:str='vox';vox_voice:str='natural_female';doubao_voice:str='zh_female_vv_uranus_bigtts';subtitles:bool=True;subtitle_size:int=54;subtitle_bottom:int=380;subtitle_border:int=3;subtitle_style:str='classic';highlight_source:str='ai';subtitle_highlight:bool=True;sticker_enabled:bool=True;sfx_enabled:bool=True;flower_enabled:bool=True;flower_style:str='auto';flower_density:str='high';bgm:bool=False;bgm_path:str='';bgm_volume:float=0.20;dedup:str='off';beauty:bool=False;beauty_strength:float=0.25;visual_filter:str='original';visual_filter_strength:float=0.35;speed:float=1.0;sentence_gap_seconds:Optional[float]=None;target_seconds:int=0;shot_reuse:int=1;cover:Optional[dict]=None;intro:Optional[dict]=None;outro:Optional[dict]=None;width:int=1080;height:int=1920;fps:int=30;codec:str='h264';logo_enabled:bool=False;logo_path:str='';logo_sha256:str='';logo_pos:str='tr';logo_scale:float=0.16;logo_opacity:float=0.9;watermark_enabled:bool=False;watermark_text:str='';watermark_pos:str='br';watermark_size:int=36;watermark_opacity:float=0.6;voice_volume:float=1.0;pronunciations:Optional[list]=None;subtitle_overrides:Optional[list]=None;overlay_enabled:bool=False;overlay_images:Optional[list]=None
     @classmethod
     def from_dict(cls,d):
         if set(d)-set(cls.__dataclass_fields__):raise ValueError('unknown production setting')
         data=dict(d)
         if 'pronunciations' in data:data['pronunciations']=normalize_rules(data['pronunciations'])
+        # Qwen 配音环境已下线（本机只保留 Vox），历史设置里的 qwen 一律迁移到 vox，
+        # 否则老产品出片会走到一个已经不存在的配音环境上。
+        if data.get('voice_engine')=='qwen':data['voice_engine']='vox'
         x=cls(**data);x.validate();return x
     def validate(self):
         for k in ('voice','subtitles','bgm','beauty'):
             if type(getattr(self,k)) is not bool:raise ValueError(f'{k} must be boolean')
         if not isinstance(self.speaker,str) or self.speaker not in _SPEAKERS:raise ValueError('speaker 不在支持列表')
-        if not isinstance(self.voice_engine,str) or self.voice_engine not in _VOICE_ENGINES:raise ValueError('voice_engine must be qwen or vox')
+        if not isinstance(self.voice_engine,str) or self.voice_engine not in _VOICE_ENGINES:raise ValueError('voice_engine must be vox or doubao')
         if not isinstance(self.vox_voice,str) or not (self.vox_voice in _VOX_VOICES or is_clone_voice_id(self.vox_voice)):raise ValueError('vox_voice must be a built-in preset or a clone folder name')
+        if not isinstance(self.doubao_voice,str) or not _DOUBAO_VOICE_RE.match(self.doubao_voice.strip()):raise ValueError('doubao_voice must be a Doubao speaker id')
         if self.bgm and (not self.bgm_path or not Path(self.bgm_path).is_file()):raise ValueError('BGM 文件不存在')
         if self.dedup not in _DEDUP:raise ValueError('dedup must be off/light/double')
         if self.visual_filter not in _VISUAL_FILTERS:raise ValueError('visual_filter must be original/clear/warm/cinema')

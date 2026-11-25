@@ -1,4 +1,8 @@
-"""Offline one-shot Qwen voice process; one natural EOS observation per sentence."""
+"""Offline one-shot Qwen voice process; one natural EOS observation per sentence.
+
+注意：Qwen 配音环境已于 2026-11-14 从本机卸载（`.runtime/tts`、`models/tts` 已删除），
+正常出片不会再走到这里；保留该模块只为历史任务收据校验与回归测试。
+"""
 import sys,json,time,wave,hashlib,traceback,os,subprocess
 from pathlib import Path
 import numpy as np
@@ -115,9 +119,16 @@ def main():
     try:
         import torch
         from qwen_tts import Qwen3TTSModel
-        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():raise RuntimeError('voice/load: CUDA BF16 required')
-        torch.manual_seed(42);torch.cuda.manual_seed_all(42)
-        model=Qwen3TTSModel.from_pretrained(d['tts_model'],device_map='cuda:0',dtype=torch.bfloat16,attn_implementation='sdpa',local_files_only=True)
+        # macOS/CPU port: CUDA+BF16 when present, Apple MPS or CPU otherwise.
+        if torch.cuda.is_available():
+            device_map='cuda:0';dtype=torch.bfloat16
+        elif getattr(torch.backends,'mps',None) is not None and torch.backends.mps.is_available():
+            device_map='mps';dtype=torch.float32
+        else:
+            device_map='cpu';dtype=torch.float32
+        torch.manual_seed(42)
+        if torch.cuda.is_available():torch.cuda.manual_seed_all(42)
+        model=Qwen3TTSModel.from_pretrained(d['tts_model'],device_map=device_map,dtype=dtype,attn_implementation='sdpa',local_files_only=True)
         talker=model.model.talker;original_generate=talker.generate;observations=[]
         def observed_generate(*args,**kwargs):
             generated=original_generate(*args,**kwargs)

@@ -36,7 +36,7 @@ class _StubIndexer(Indexer):
         self.error = error
         self.visited = []
 
-    def _slice_file(self, p, n, tmp, fp):
+    def _slice_file(self, p, n, tmp, fp, frames_dir=None):
         self.visited.append(p.name)
         clip = tmp / f'clip-{n}-0.mp4'
         clip.write_bytes(b'x' * 16)

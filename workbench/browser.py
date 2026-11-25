@@ -1,6 +1,7 @@
 """Server-side NAS directory authority. API paths are root IDs and component tokens."""
 from pathlib import Path
-import os, re, stat
+import os, re, stat, sys
+IS_WIN=os.name=='nt'
 
 class BrowserError(ValueError): pass
 VIDEO_EXT={'.mp4','.mov','.m4v','.avi','.mkv','.webm','.wmv','.ts','.mts'}
@@ -10,7 +11,12 @@ _RESERVED={'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}'
 _RESERVED |= {f'COM{x}' for x in '¹²³'} | {f'LPT{x}' for x in '¹²³'}
 
 def component(name):
-    if not isinstance(name,str) or not name or name in ('.','..') or name[-1:] in (' ','.') or '/' in name or '\\' in name or ':' in name or '\0' in name or any(ord(c)<32 for c in name) or name.split('.')[0].upper() in _RESERVED:
+    # Windows-only rules (reserved device names, ADS colon, trailing dot/space)
+    # must not be applied on macOS/Linux, where such names are legal and would
+    # otherwise make real素材 files disappear from listings.
+    if not isinstance(name,str) or not name or name in ('.','..') or '/' in name or '\0' in name or any(ord(c)<32 for c in name):
+        raise BrowserError('非法目录名')
+    if IS_WIN and (name[-1:] in (' ','.') or '\\' in name or ':' in name or name.split('.')[0].upper() in _RESERVED):
         raise BrowserError('非法目录名/Windows 保留名/ADS')
     return name
 
@@ -58,10 +64,10 @@ class FolderBrowser:
         if raw.startswith(('\\\\?\\','\\\\.\\')):raise BrowserError('拒绝设备路径')
         if '..' in Path(raw).parts:raise BrowserError('拒绝路径穿越')
         p=Path(raw)
-        if not p.is_absolute():raise BrowserError('需要完整路径，例如 D:\\素材 或 \\\\server\\共享')
+        if not p.is_absolute():raise BrowserError('需要完整路径，例如 '+('D:\\素材 或 \\\\server\\共享' if IS_WIN else '/Users/你的用户名/影片'))
         p=p.absolute()
         s=str(p);body=s[2:] if (len(s)>1 and s[1]==':') else s
-        if ':' in body:raise BrowserError('拒绝 ADS/非法字符')
+        if IS_WIN and ':' in body:raise BrowserError('拒绝 ADS/非法字符')
         reject_links(p)
         if not p.is_dir():raise BrowserError('目录不存在或不可访问: '+raw)
         return p
@@ -71,11 +77,12 @@ class FolderBrowser:
             return [{'name':x.name,'path':str(x)} for x in sorted(q.iterdir(),key=lambda z:z.name.casefold()) if x.is_dir() and not x.is_symlink() and not (getattr(x.lstat(),'st_file_attributes',0)&0x400) and _valid(x.name)]
         except OSError as e:raise BrowserError(f'目录读取失败: {e}') from e
     def browse_path(self,path='',pick='audio'):
-        exts={'audio':AUDIO_EXT,'image':IMAGE_EXT,'video':VIDEO_EXT,'media':IMAGE_EXT|VIDEO_EXT}.get(pick) or AUDIO_EXT
+        # pick='' 表示只选文件夹，此时不列出任何文件（避免出现点不动的「选择」）。
+        exts=set() if pick=='' else ({'audio':AUDIO_EXT,'image':IMAGE_EXT,'video':VIDEO_EXT,'media':IMAGE_EXT|VIDEO_EXT}.get(pick) or AUDIO_EXT)
         if not path:
-            entries=[{'name':d,'path':d} for d in self.drives()]
-            for r in self.roots:entries.append({'name':str(r),'path':str(r)})
-            return {'path':'','parent':None,'directories':entries,'audio_files':[],'files':[]}
+            entries=self.places()
+            return {'path':'','parent':None,'directories':entries,'audio_files':[],'files':[],
+                    'platform':sys.platform,'home':str(Path.home())}
         q=self.at_path(path);entries=self.list_free(str(q))
         parent=str(q.parent) if q.parent!=q else ''
         files=[]
@@ -87,7 +94,8 @@ class FolderBrowser:
                         files.append({'name':x.name,'path':str(x)})
                 except OSError:continue
         except OSError:pass
-        return {'path':str(q),'parent':parent,'directories':entries,'audio_files':files if pick=='audio' else [],'files':files}
+        return {'path':str(q),'parent':parent,'directories':entries,'audio_files':files if pick=='audio' else [],'files':files,
+                'platform':sys.platform,'home':str(Path.home())}
     @staticmethod
     def drives():
         out=[]
@@ -95,6 +103,39 @@ class FolderBrowser:
             try:
                 if os.path.exists(f'{c}:/'):out.append(f'{c}:/')
             except OSError:pass
+        return out
+    @staticmethod
+    def _posix_places():
+        out=[]
+        for label,sub in (('个人文件夹',''),('影片','Movies'),('桌面','Desktop'),('下载','Downloads'),('图片','Pictures'),('文稿','Documents')):
+            try:
+                p=Path.home()/sub if sub else Path.home()
+                if p.is_dir():out.append({'name':f'{label}（{p}）','path':str(p)})
+            except OSError:continue
+        try:
+            vols=Path('/Volumes')
+            if vols.is_dir():
+                for v in sorted(vols.iterdir(),key=lambda z:z.name.casefold()):
+                    if v.name=='Macintosh HD' or v.is_symlink() or not v.is_dir():continue
+                    out.append({'name':f'外接磁盘（{v.name}）','path':str(v)})
+        except OSError:pass
+        out.append({'name':'整台电脑（/）','path':'/'})
+        return out
+    def places(self):
+        """可浏览的起始位置：Windows 为各盘符，macOS 为常用文件夹/外接盘/根目录。"""
+        seen=set();out=[]
+        for d in (self.drives() if IS_WIN else []):
+            key=os.path.normcase(str(d))
+            if key in seen:continue
+            seen.add(key);out.append({'name':str(d),'path':str(d)})
+        for p in ([] if IS_WIN else self._posix_places()):
+            key=os.path.normcase(p['path'])
+            if key in seen:continue
+            seen.add(key);out.append(p)
+        for r in self.roots:
+            key=os.path.normcase(str(r))
+            if key in seen:continue
+            seen.add(key);out.append({'name':f'素材根目录（{r}）','path':str(r)})
         return out
     def resolve(self,path):
         raw=str(path)

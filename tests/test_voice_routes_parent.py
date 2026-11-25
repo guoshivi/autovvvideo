@@ -12,7 +12,7 @@ from workbench.settings import ProductionSettings
 from workbench.store import Store
 from workbench.queue import JobQueue
 from workbench.service import WorkbenchService, ServiceError
-from workbench.voice_engines import validate_preview_payload, VoiceEngineError
+from workbench.voice_engines import validate_preview_payload, VoiceEngineError, require_vox_config
 
 
 @pytest.fixture
@@ -27,11 +27,42 @@ def service(tmp_path):
     return WorkbenchService(cfg,Store(data/'records.json'),JobQueue(data/'jobs.json'),start=False)
 
 
-def test_legacy_settings_default_to_qwen():
+def test_legacy_settings_default_to_vox():
     settings=ProductionSettings.from_dict({'speaker':'Vivian','speed':1.2}).snapshot()
-    assert settings['voice_engine']=='qwen'
+    assert settings['voice_engine']=='vox'
     assert settings['speaker']=='Vivian'
     assert settings['speed']==1.2
+
+
+def test_stored_qwen_settings_are_migrated_to_vox():
+    # Qwen 配音环境已下线，历史产品里存过 qwen 的必须自动迁移，否则出片会报环境缺失。
+    settings=ProductionSettings.from_dict({'voice_engine':'qwen'}).snapshot()
+    assert settings['voice_engine']=='vox'
+
+
+def test_venv_style_interpreter_symlink_is_accepted(tmp_path):
+    # uv / venv 的 bin/python 天生是指向解释器的符号链接（Windows 的 Scripts\python.exe 才是真文件），
+    # 这里必须放行，否则 macOS 上试听会一律报「配音目录不能使用符号链接」。
+    base=Path(tmp_path).resolve()
+    vbin=base/'venv'/'bin';vbin.mkdir(parents=True)
+    real=vbin/'python3.11';real.write_text('explicit synthetic executable fixture')
+    (vbin/'python').symlink_to(real)
+    model=base/'model';model.mkdir();cache=base/'cache';cache.mkdir()
+    cfg=RuntimeConfig(voxcpm_python=str(vbin/'python'),voxcpm_model=str(model),voxcpm_cache=str(cache))
+    py,md,ca=require_vox_config(cfg)
+    assert Path(py).name=='python' and Path(md)==model and Path(ca)==cache
+
+
+def test_symlinked_model_or_cache_directory_is_still_rejected(tmp_path):
+    base=Path(tmp_path).resolve()
+    py=base/'python';py.write_text('explicit synthetic executable fixture')
+    real=base/'real';real.mkdir()
+    linked=base/'linked';linked.symlink_to(real,target_is_directory=True)
+    cache=base/'cache';cache.mkdir()
+    with pytest.raises(VoiceEngineError):
+        require_vox_config(RuntimeConfig(voxcpm_python=str(py),voxcpm_model=str(linked),voxcpm_cache=str(cache)))
+    with pytest.raises(VoiceEngineError):
+        require_vox_config(RuntimeConfig(voxcpm_python=str(py),voxcpm_model=str(real),voxcpm_cache=str(linked)))
 
 
 @pytest.mark.parametrize('engine',[None,True,[],{},'other'])
@@ -45,9 +76,11 @@ def test_engine_dispatch_does_not_replace_original_qwen_module(service,tmp_path)
     qcommand=service._voice_command('qwen',qreq,tmp_path)
     vcommand=service._voice_command('vox',vreq,tmp_path)
     assert qcommand[0]==service.cfg.tts_python
-    assert qcommand[2]=='workbench.tts_worker'
+    assert 'workbench.tts_worker' in qcommand
+    assert '-E' in qcommand  # 避免父进程 PYTHONPATH 污染子解释器
     assert vcommand[0]==service.cfg.voxcpm_python
-    assert vcommand[2]=='workbench.voxcpm_worker'
+    assert 'workbench.voxcpm_worker' in vcommand
+    assert '-E' in vcommand
     assert 'voxcpm_model' not in qreq
     assert vreq['voxcpm_model']==service.cfg.voxcpm_model
 
@@ -72,12 +105,12 @@ def test_preview_and_hash_bound_audio_without_product_or_index(service):
         folder=Path(command[-1]);path=folder/'voice_000.wav'
         with wave.open(str(path),'wb') as f:
             f.setnchannels(1);f.setsampwidth(2);f.setframerate(24000);f.writeframes(b'\x01\x00'*2400)
-        receipt={'success':True,'engine':'qwen','voices':[{'index':0,'file':path.name,'samples':2400,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}]}
+        receipt={'success':True,'engine':'vox','voices':[{'index':0,'file':path.name,'samples':2400,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}]}
         (folder/'voice-result.json').write_text(json.dumps(receipt),encoding='utf-8')
     with patch('workbench.service.run_owned',side_effect=synthetic_runner):
-        result=service.preview_voice({'engine':'qwen','voice':'Serena','text':'explicit synthetic preview test','speed':1})
+        result=service.preview_voice({'engine':'vox','voice':'natural_female','text':'explicit synthetic preview test','speed':1})
     audio,meta=service.preview_audio(result['id'],result['sha256'])
-    assert audio.is_file() and meta['engine']=='qwen'
+    assert audio.is_file() and meta['engine']=='vox'
     assert not service.store.list_products() and not service.queue.all()
     audio.write_bytes(b'corrupted synthetic audio')
     with pytest.raises(ServiceError,match='变化'):
@@ -110,5 +143,5 @@ def test_shutdown_cancel_is_propagated_to_owned_preview_process(service):
         raise RuntimeError('explicit synthetic shutdown')
     with patch('workbench.service.run_owned',side_effect=synthetic_cancel_runner):
         with pytest.raises(RuntimeError,match='shutdown'):
-            service.preview_voice({'engine':'qwen','voice':'Serena','text':'synthetic cancellation test'})
+            service.preview_voice({'engine':'vox','voice':'natural_female','text':'synthetic cancellation test'})
     assert not list(service.preview_root.iterdir())

@@ -1,5 +1,5 @@
 """Single persistent work queue and product-scoped application operations."""
-import threading,time,json,hashlib,urllib.request,subprocess,os,copy,shutil,io,dataclasses,stat
+import threading,time,json,hashlib,urllib.request,subprocess,os,copy,shutil,io,dataclasses,stat,sys
 from pathlib import Path
 from contextlib import contextmanager
 from .browser import FolderBrowser,AUDIO_EXT,VIDEO_EXT,overlaps,reject_links
@@ -15,12 +15,19 @@ from .selection import spread_candidates
 from .aicopy import run as ai_run,AIError
 from .ai_endpoint import normalize_endpoint
 from .media import sha256
-from .fs_authority import lexical_under, AuthorityError, capture_lease
-from .process import run_owned,Cancelled
+from .fs_authority import lexical_under, AuthorityError, capture_lease, lease_matches
+from .process import run_owned,Cancelled,StageError
 from .queue import CommitError as QueueCommitError
+
+# macOS/CPU port: 没有 NVIDIA 工具的机器上 GPU 预检没有意义（内部 gpu lock 仍串行化）；
+# Windows 即使缺 nvidia-smi 也保持严格失败——驱动/安装坏了必须拦住，不能静默放过。
+_HAS_NVIDIA = shutil.which('nvidia-smi') is not None
+_GPU_PREFLIGHT_STRICT = _HAS_NVIDIA or sys.platform != 'darwin'
 from .cleanup import cleanup_job_dir,remove_job_dir,iter_tree
 from .pronunciation import apply_rules
-from .voice_engines import (VoiceEngineError, VOX_PRESETS, require_vox_config, require_qwen_config,
+from .voice_engines import (VoiceEngineError, VOX_PRESETS, DOUBAO_PRESETS, DOUBAO_RESOURCES,
+                            require_vox_config, require_qwen_config, require_doubao_config,
+                            doubao_settings, check_doubao_endpoint, validate_doubao_voice,
                             list_clone_voices, resolve_clone_voice, validate_preview_payload, opaque_preview_id)
 
 def _safe_highlights(value,count):
@@ -29,6 +36,14 @@ def _safe_highlights(value,count):
     return [[str(w) for w in row] for row in value]
 
 class ServiceError(ValueError):pass
+
+AI_PROVIDERS={'deepseek','doubao','custom'}
+def ai_provider_of(base_url):
+    """按地址反推服务商：老配置里没存 provider 时也能正确回显下拉。"""
+    text=str(base_url or '').lower()
+    if 'volces.com' in text:return 'doubao'
+    if 'deepseek.com' in text:return 'deepseek'
+    return 'custom'
 def _render_dest_name(product,job_input,job_id):
     """Human-friendly export name: 产品_摘要_月日-时分秒_v版本（文件夹与文件同名）。"""
     import re as _re,time as _time
@@ -68,8 +83,23 @@ def public_skipped(rows):
             if raw.startswith(prefix):code,label=cat,cn;break
         out.append({'name':str(r.get('name') or ''),'reason':code,'reason_cn':label})
     return out
+def ensure_gpu_lock(cfg):
+    """首次启动时补建 1 字节的 GPU 锁文件（Windows 安装脚本原本负责这一步）。
+
+    只创建“不存在”的文件；若已存在但大小不对，保持 gpu_guard 的严格报错，
+    避免把用户误指过来的其他文件当成锁用。
+    """
+    try:p=Path(cfg.gpu_lock_path)
+    except (TypeError,AttributeError,ValueError):return
+    try:
+        if p.exists():return
+        p.parent.mkdir(parents=True,exist_ok=True)
+        with p.open('xb') as f:f.write(b'\0')
+    except OSError:
+        return
 @contextmanager
 def gpu_guard(cfg):
+    ensure_gpu_lock(cfg)
     p=Path(cfg.gpu_lock_path)
     if not p.is_file() or p.stat().st_size!=1:raise ServiceError('GPU lock must preexist as exactly one byte')
     f=p.open('r+b')
@@ -152,6 +182,8 @@ def _gpu_preflight_once(cfg):
             continue
         if not isinstance(q,dict) or not isinstance(q.get('queue_running'),list) or not isinstance(q.get('queue_pending'),list):raise ServiceError('GPU preflight malformed queue')
         if q['queue_running'] or q['queue_pending']:raise ServiceError('显卡正忙：ComfyUI 正在出图，等它跑完再点「开始出片」')
+    if not _GPU_PREFLIGHT_STRICT:
+        return  # macOS/CPU port: no NVIDIA tooling here; the internal gpu lock still serializes jobs
     r=subprocess.run(['nvidia-smi','--query-gpu=index,memory.used,utilization.gpu','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=30)
     if r.returncode or not r.stdout.strip():raise ServiceError('GPU preflight nvidia-smi unavailable')
     rows=_parse_smi_rows(r.stdout)
@@ -371,13 +403,16 @@ class WorkbenchService:
         for job in self.queue.all(pid):
             inp=job.get('input') or {}
             if job.get('status')!='done' or inp.get('kind')!='render':continue
-            if (inp.get('settings') or {}).get('voice_engine','qwen')!=setting.get('voice_engine','qwen'):continue
+            if (inp.get('settings') or {}).get('voice_engine','vox')!=setting.get('voice_engine','vox'):continue
             if (inp.get('settings') or {}).get('speaker','Serena')!=setting.get('speaker','Serena'):continue
             if (inp.get('settings') or {}).get('vox_voice','natural_female')!=setting.get('vox_voice','natural_female'):continue
+            if (inp.get('settings') or {}).get('doubao_voice','zh_female_vv_uranus_bigtts')!=setting.get('doubao_voice','zh_female_vv_uranus_bigtts'):continue
             proof=(job.get('report') or {}).get('voice_calibration') or {}
-            worker=Path(self.cfg.project_src)/'workbench'/('voxcpm_worker.py' if setting.get('voice_engine')=='vox' else 'tts_worker.py')
-            if not worker.is_file() or proof.get('worker_sha256')!=sha256(worker) or proof.get('input_sha256')!=job.get('input_sha256') or proof.get('engine')!=setting.get('voice_engine','qwen'):continue
-            if proof.get('voice')!=(setting.get('vox_voice') if proof['engine']=='vox' else setting.get('speaker')):continue
+            engine_key=setting.get('voice_engine','vox')
+            worker=Path(self.cfg.project_src)/'workbench'/{'vox':'voxcpm_worker.py','doubao':'doubao_tts_worker.py'}.get(engine_key,'tts_worker.py')
+            if not worker.is_file() or proof.get('worker_sha256')!=sha256(worker) or proof.get('input_sha256')!=job.get('input_sha256') or proof.get('engine')!=engine_key:continue
+            expected_voice={'vox':setting.get('vox_voice'),'doubao':setting.get('doubao_voice')}.get(proof.get('engine'),setting.get('speaker'))
+            if proof.get('voice')!=expected_voice:continue
             prior_speed=(inp.get('settings') or {}).get('speed')
             if type(prior_speed) not in (int,float) or prior_speed<=0 or proof.get('speed')!=prior_speed:continue
             for line,row in zip(inp.get('lines') or [],proof.get('voices') or []):
@@ -390,18 +425,21 @@ class WorkbenchService:
         est=estimate_timing(lines,rec,speed=setting.get('speed',1.0),receipts=receipts,mapping=mapping,settings=setting)
         if mapping is None:
             est=dataclasses.replace(est,warning=(retrieval_warning or '未按当前文案匹配，显示索引总容量。'))
-        return {'lines':len(lines),'estimate':est.as_dict(),'speed':setting.get('speed',1.0),'voice_engine':setting.get('voice_engine','qwen'),'indexed':bool(rec)}
+        return {'lines':len(lines),'estimate':est.as_dict(),'speed':setting.get('speed',1.0),'voice_engine':setting.get('voice_engine','vox'),'indexed':bool(rec)}
     def enqueue(self,pid,count=1,text=None,settings=None):
         # Validate the selected optional engine before expensive index lookup
         # so an unavailable Vox install is reported immediately.
         raw_product=self.store.get_product(pid)
         early=ProductionSettings.from_dict(settings if settings is not None else raw_product['settings']).snapshot()
-        if early.get('voice') and early.get('voice_engine','qwen')=='vox':
+        if early.get('voice') and early.get('voice_engine','vox')=='vox':
             try: require_vox_config(self.cfg)
             except VoiceEngineError as e: raise ServiceError(str(e)) from e
             vv=early.get('vox_voice','natural_female')
             if vv not in VOX_PRESETS and resolve_clone_voice(self._vox_clone_dir(), vv) is None:
                 raise ServiceError(f'没找到克隆音色「{vv}」：请把音频放进 {self._vox_clone_dir()} 后刷新列表')
+        elif early.get('voice') and early.get('voice_engine')=='doubao':
+            try: require_doubao_config(self.cfg, self._doubao_overrides())
+            except VoiceEngineError as e: raise ServiceError(str(e)) from e
         p,rec=self._ready_index(pid)
         if not p['output']:raise ServiceError('select output folder')
         if p['archived']:raise ServiceError('archived product')
@@ -444,12 +482,41 @@ class WorkbenchService:
         return [self.public_job(j) for j in jobs] if isinstance(jobs,list) else [self.public_job(jobs)]
 
     def _voice_command(self, engine, request, workdir):
+        if engine == 'doubao':
+            return self._doubao_command(request, workdir)
         if engine == 'qwen':
             py, _model = require_qwen_config(self.cfg)
-            return [str(py), '-m', 'workbench.tts_worker', str(workdir/'voice-request.json'), str(workdir)]
+            # -E：子解释器有自己的 site-packages，父进程 PYTHONPATH 里的另一个 Python 版本
+            # 的 numpy 会抢在它前面导致 ImportError（cp311 环境下加载 cp313 的 .so）。
+            return [str(py), '-E', '-m', 'workbench.tts_worker', str(workdir/'voice-request.json'), str(workdir)]
         py, model, cache = require_vox_config(self.cfg)
         request.update({'voxcpm_model':str(model), 'voxcpm_cache':str(cache), 'voxcpm_python':str(py), 'ffmpeg':self.cfg.ffmpeg})
-        return [str(py), '-m', 'workbench.voxcpm_worker', str(workdir/'voice-request.json'), str(workdir)]
+        return [str(py), '-E', '-m', 'workbench.voxcpm_worker', str(workdir/'voice-request.json'), str(workdir)]
+
+    def _doubao_command(self, request, workdir):
+        """云端配音：密钥单独落盘（0600），worker 读完即删，不写进请求快照。"""
+        s = require_doubao_config(self.cfg, self._doubao_overrides())
+        py = str(getattr(self.cfg, 'embedding_python', '') or '').strip()
+        if not py or not Path(py).is_file():
+            raise ServiceError('云端配音需要 embedding 环境解释器，请检查 embedding_python 配置')
+        workdir = Path(workdir)
+        secret = workdir / '.doubao-secret.json'
+        secret.write_text(json.dumps({'api_key': s['api_key'], 'app_id': s['app_id'],
+                                      'access_key': s['access_key']}, ensure_ascii=False), encoding='utf8')
+        try: os.chmod(secret, 0o600)
+        except OSError: pass
+        request.update({'endpoint': s['endpoint'], 'resource_id': s['resource_id'],
+                        'ffmpeg': self.cfg.ffmpeg, 'doubao_secret_file': str(secret)})
+        return [py, '-E', '-m', 'workbench.doubao_tts_worker', str(workdir/'voice-request.json'), str(workdir)]
+
+    def _voice_failure_detail(self, workdir):
+        """worker 自己写下的用户可读失败原因（不含路径/traceback）。"""
+        try:
+            data=json.loads((Path(workdir)/'voice-result.json').read_text(encoding='utf8'))
+        except Exception:
+            return ''
+        detail=(data or {}).get('error') if isinstance(data,dict) else ''
+        return detail.strip()[:200] if isinstance(detail,str) else ''
 
     def _run_voice_request(self, engine, request, workdir, cancel=None):
         workdir=Path(workdir);workdir.mkdir(parents=True,exist_ok=True)
@@ -460,7 +527,14 @@ class WorkbenchService:
             if getattr(self.cfg,'model_dir',''): gpu_preflight(self.cfg)
             with gpu_guard(self.cfg) if use_lock else _null():
                 if getattr(self.cfg,'model_dir',''): gpu_preflight(self.cfg)
-                run_owned(command,cwd=self.cfg.project_src,timeout=self.cfg.max_stage_seconds,cancel=cancel,log_dir=workdir)
+                try:
+                    run_owned(command,cwd=self.cfg.project_src,timeout=self.cfg.max_stage_seconds,cancel=cancel,log_dir=workdir)
+                except StageError as exc:
+                    # worker 失败时仍会写 voice-result.json 里的 error；它比
+                    # "returncode=1" 更能指导用户（例如豆包鉴权失败）。只取
+                    # error 字段，路径与 traceback 留在私有日志里。
+                    detail=self._voice_failure_detail(workdir)
+                    raise ServiceError(detail or str(exc)) from exc
         receipt_path=workdir/'voice-result.json'
         if not receipt_path.is_file(): raise ServiceError('配音没有返回有效结果')
         try: receipt=json.loads(receipt_path.read_text(encoding='utf8'))
@@ -470,6 +544,61 @@ class WorkbenchService:
         voices=receipt.get('voices')
         if not isinstance(voices,list) or len(voices)!=len(request.get('lines') or []): raise ServiceError('voice receipt incomplete')
         return receipt
+
+    # ---- 云端配音缓存 -------------------------------------------------
+    # 同一份文案 + 同音色 + 同语速的豆包合成结果按字符计费，批量出片时
+    # 一条文案会被渲染成 N 个任务，N 次全量合成纯属浪费。缓存命中时直接
+    # 把音频与收据复制进任务目录，渲染器按收据 sha256 校验，链路不变。
+    VOICE_CACHE_MAX_AGE_DAYS=30
+
+    def _voice_cache_key(self,engine,request):
+        payload={'engine':engine,'voice':request.get('voice'),'speed':request.get('speed'),
+                 'resource':getattr(self.cfg,'doubao_tts_resource_id','') if engine=='doubao' else '',
+                 'lines':request.get('lines')}
+        return hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True).encode('utf-8')).hexdigest()
+
+    def _voice_cache_get(self,key,n_lines,dest):
+        root=Path(self.cfg.data_root)/'voice-cache'/key
+        marker=root/'voice-result.json'
+        if not marker.is_file():return None
+        try:receipt=json.loads(marker.read_text(encoding='utf8'))
+        except (OSError,ValueError):return None
+        if receipt.get('success') is not True or receipt.get('engine')!='doubao':return None
+        voices=receipt.get('voices') or []
+        if len(voices)!=n_lines:return None
+        for v in voices:
+            src=root/(v.get('file') or '')
+            if not v.get('file') or not src.is_file() or sha256(src)!=v.get('sha256'):return None
+        dest=Path(dest)
+        for v in voices:
+            shutil.copyfile(root/v['file'],dest/v['file'])
+        return receipt
+
+    def _voice_cache_put(self,key,workdir,receipt):
+        root=Path(self.cfg.data_root)/'voice-cache'
+        try:
+            root.mkdir(parents=True,exist_ok=True);reject_links(root)
+            for entry in root.iterdir():
+                try:
+                    if (time.time()-entry.stat().st_mtime)>self.VOICE_CACHE_MAX_AGE_DAYS*86400:shutil.rmtree(entry,ignore_errors=True)
+                except OSError:pass
+            final=root/key
+            if final.is_dir() and (final/'voice-result.json').is_file():return
+            tmp=root/('.tmp-'+key)
+            shutil.rmtree(tmp,ignore_errors=True);tmp.mkdir(parents=True)
+            for v in receipt.get('voices') or []:
+                src=Path(workdir)/(v.get('file') or '')
+                if not v.get('file') or not src.is_file():
+                    shutil.rmtree(tmp,ignore_errors=True);return
+                shutil.copyfile(src,tmp/v['file'])
+            (tmp/'voice-result.json').write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf8')
+            os.replace(tmp,final)
+        except (OSError,ValueError):
+            shutil.rmtree(root/('.tmp-'+key),ignore_errors=True)
+
+    def _voice_cache_hit(self,engine,request,workdir,n_lines):
+        key=self._voice_cache_key(engine,request)
+        return key,self._voice_cache_get(key,n_lines,workdir)
 
     def _retain_preview_diagnostics(self, workdir):
         """Keep owned-process logs private when a preview generation fails.
@@ -500,6 +629,50 @@ class WorkbenchService:
         return {'dir': str(d),
                 'presets': [{'id': k, 'label': v['label']} for k, v in VOX_PRESETS.items()],
                 'clones': list_clone_voices(d)}
+    def _doubao_overrides(self):
+        try:
+            d = json.loads((Path(self.cfg.data_root) / 'doubao-tts.json').read_text(encoding='utf-8'))
+        except Exception:
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def doubao_voice_settings(self):
+        """页面只拿得到「有没有密钥」，拿不到密钥本身。"""
+        s = doubao_settings(self.cfg, self._doubao_overrides())
+        return {'endpoint': s['endpoint'], 'resource_id': s['resource_id'], 'voice': s['voice'],
+                'has_key': bool(s['api_key'] or (s['app_id'] and s['access_key'])),
+                'credential': 'api_key' if s['api_key'] else ('app_id' if (s['app_id'] and s['access_key']) else '')}
+
+    def set_doubao_voice_settings(self, body):
+        body = body or {}
+        ov = self._doubao_overrides()
+        for key in ('endpoint', 'resource_id', 'voice', 'api_key', 'app_id', 'access_key'):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip():
+                ov['doubao_tts_' + key] = value.strip()
+        if body.get('clear_key'):
+            for key in ('api_key', 'app_id', 'access_key'):
+                ov['doubao_tts_' + key] = ''
+        merged = doubao_settings(self.cfg, ov)
+        check_doubao_endpoint(merged['endpoint'])
+        if merged['resource_id'] not in DOUBAO_RESOURCES:
+            raise ServiceError('豆包资源版本无效：应为 seed-tts-2.0 / seed-tts-1.0 / seed-icl-2.0 / seed-icl-1.0')
+        validate_doubao_voice(merged['voice'])
+        p = Path(self.cfg.data_root) / 'doubao-tts.json'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + '.tmp')
+        tmp.write_text(json.dumps(ov, ensure_ascii=False, indent=2), encoding='utf-8')
+        try: os.chmod(tmp, 0o600)
+        except OSError: pass
+        os.replace(tmp, p)
+        return self.doubao_voice_settings()
+
+    def doubao_voices(self):
+        s = doubao_settings(self.cfg, self._doubao_overrides())
+        return {'resource_id': s['resource_id'], 'default': s['voice'],
+                'presets': [{'id': k, 'label': v['label'], 'gender': v['gender']}
+                            for k, v in DOUBAO_PRESETS.items()]}
+
     def preview_voice(self, body):
         if not self._preview_generation_lock.acquire(blocking=False):
             raise ServiceError('已有试听正在生成，请等它完成后再试')
@@ -516,13 +689,14 @@ class WorkbenchService:
             try: require_vox_config(self.cfg)
             except VoiceEngineError as e: raise ServiceError(str(e)) from e
         else:
-            try: require_qwen_config(self.cfg)
+            try: require_doubao_config(self.cfg, self._doubao_overrides())
             except VoiceEngineError as e: raise ServiceError(str(e)) from e
         pid=opaque_preview_id(); d=self.preview_root/pid;d.mkdir(exist_ok=False)
         try:
             request={'lines':[req['text']],'speed':req['speed']}
-            if engine=='qwen': request.update({'speaker':req['voice'],'tts_model':self.cfg.tts_model,'ffmpeg':self.cfg.ffmpeg})
-            else: request.update({'voice':req['voice'], 'vox_clone_dir':str(self._vox_clone_dir())})
+            if engine=='doubao': request.update({'voice':req['voice']})
+            elif engine=='vox': request.update({'voice':req['voice'], 'vox_clone_dir':str(self._vox_clone_dir())})
+            else: request.update({'speaker':req['voice'],'tts_model':self.cfg.tts_model,'ffmpeg':self.cfg.ffmpeg})
             receipt=self._run_voice_request(engine,request,d,cancel=self.stop_flag.is_set)
             row=receipt['voices'][0]
             if row.get('file')!='voice_000.wav':raise ServiceError('预览音频身份无效')
@@ -666,8 +840,10 @@ class WorkbenchService:
         return d if isinstance(d,dict) else {}
     def ai_settings(self):
         ov=self._ai_overrides()
-        return {'base_url':ov.get('base_url') or self.cfg.ai_base_url,
+        base=ov.get('base_url') or self.cfg.ai_base_url
+        return {'base_url':base,
                 'model':ov.get('model') or self.cfg.ai_model,
+                'provider':ov.get('provider') or ai_provider_of(base),
                 'has_key':bool(ov.get('api_key',self.cfg.ai_api_key))}
     def set_ai_settings(self,body):
         body=body or {}
@@ -680,9 +856,14 @@ class WorkbenchService:
         if body.get('clear_key'):ov['api_key']=''
         model=str(body.get('model') or '').strip()
         if model:ov['model']=model
+        provider=str(body.get('provider') or '').strip()
+        if provider in AI_PROVIDERS:ov['provider']=provider
         normalize_endpoint(ov.get('base_url') or self.cfg.ai_base_url,bool(ov.get('api_key',self.cfg.ai_api_key)))
         p.parent.mkdir(parents=True,exist_ok=True)
-        tmp=p.with_name(p.name+'.tmp');tmp.write_text(json.dumps(ov,ensure_ascii=False,indent=2),encoding='utf-8');os.replace(tmp,p)
+        tmp=p.with_name(p.name+'.tmp');tmp.write_text(json.dumps(ov,ensure_ascii=False,indent=2),encoding='utf-8')
+        try:os.chmod(tmp,0o600)   # 含明文密钥，只给本用户读
+        except OSError:pass
+        os.replace(tmp,p)
         return self.ai_settings()
     def ai_copy(self,pid,body):
         p=self.store.get_product(pid)
@@ -782,6 +963,14 @@ class WorkbenchService:
         if os.name=='nt':
             try:
                 subprocess.Popen(['explorer',folder]);opened=True
+            except Exception:opened=False
+        elif sys.platform=='darwin':
+            try:
+                subprocess.Popen(['open',folder]);opened=True
+            except Exception:opened=False
+        else:
+            try:
+                subprocess.Popen(['xdg-open',folder]);opened=True
             except Exception:opened=False
         return {'opened':opened,'path':folder}
     def _finish_cancelled(self,jid,e):
@@ -927,10 +1116,18 @@ class WorkbenchService:
                 cached=json.loads(cache.read_text(encoding='utf8'))
                 plan=cached.get('plan') if isinstance(cached,dict) else {}
                 plan=plan if isinstance(plan,dict) else {}
+                clean_st=packaging.sanitize_stickers(x['lines'],plan.get('stickers')) if want_st else []
+                clean_sfx=packaging.sanitize_sfx(x['lines'],plan.get('sfx'),{r['line'] for r in clean_st}) if want_sfx else []
                 x['highlights']=_safe_highlights(plan.get('highlights'),len(x['lines'])) if want_hl else [[] for _ in x['lines']]
-                x['stickers']=plan.get('stickers') if isinstance(plan.get('stickers'),list) and want_st else []
-                x['sfx']=plan.get('sfx') if isinstance(plan.get('sfx'),list) and want_sfx else []
+                x['stickers']=clean_st
+                x['sfx']=clean_sfx
                 x['flower']=plan.get('flower') if isinstance(plan.get('flower'),list) and want_fl else []
+                # Heal the cache when it carried rows that could not render.
+                if clean_st!=(plan.get('stickers') or []) or clean_sfx!=(plan.get('sfx') or []):
+                    try:
+                        cache.write_text(json.dumps(dict(cached,plan=dict(plan,stickers=clean_st,sfx=clean_sfx)),ensure_ascii=False),encoding='utf8')
+                    except OSError:
+                        pass
                 return
             except (OSError,ValueError):
                 pass
@@ -956,10 +1153,20 @@ class WorkbenchService:
         if x['settings']['voice']:
             voice_lines=apply_rules(x['lines'],x['settings'].get('pronunciations') or [])
             speed=float(x['settings'].get('speed') or 1.0)
-            engine=x['settings'].get('voice_engine','qwen')
+            engine=x['settings'].get('voice_engine','vox')
             if engine=='vox':
                 self.queue.update(jid,stage='voice',progress=5)
                 receipt=self._run_voice_request('vox',{'lines':voice_lines,'voice':x['settings'].get('vox_voice','natural_female'),'speed':speed,'vox_clone_dir':str(self._vox_clone_dir())},d,cancel)
+            elif engine=='doubao':
+                self.queue.update(jid,stage='voice',progress=5)
+                dreq={'lines':voice_lines,'voice':x['settings'].get('doubao_voice','zh_female_vv_uranus_bigtts'),'speed':speed}
+                key,cached=self._voice_cache_hit('doubao',dreq,d,len(voice_lines))
+                if cached is not None:
+                    receipt=cached
+                    self.queue.update(jid,stage='voice',progress=15)
+                else:
+                    receipt=self._run_voice_request('doubao',dreq,d,cancel)
+                    self._voice_cache_put(key,d,receipt)
             else:
                 # Keep the original Qwen process/module invocation intact.
                 req=d/'voice-request.json';req.write_text(json.dumps({'lines':voice_lines,'speaker':x['settings']['speaker'],'tts_model':self.cfg.tts_model,'speed':speed,'ffmpeg':self.cfg.ffmpeg},ensure_ascii=False),encoding='utf8')
@@ -967,7 +1174,7 @@ class WorkbenchService:
                     gpu_preflight(self.cfg)
                     with gpu_guard(self.cfg):
                         gpu_preflight(self.cfg);self.queue.update(jid,stage='voice',progress=5)
-                        run_owned([self.cfg.tts_python,'-m','workbench.tts_worker',str(req),str(d)],cwd=self.cfg.project_src,timeout=self.cfg.max_stage_seconds,cancel=cancel,log_dir=d)
+                        run_owned([self.cfg.tts_python,'-E','-m','workbench.tts_worker',str(req),str(d)],cwd=self.cfg.project_src,timeout=self.cfg.max_stage_seconds,cancel=cancel,log_dir=d)
                 receipt=json.loads((d/'voice-result.json').read_text(encoding='utf8'))
                 if receipt.get('success') is not True or len(receipt.get('voices',[]))!=len(x['lines']):raise ServiceError('voice receipt incomplete')
             if abs(speed-1.0)>1e-9 and receipt.get('speed')!=speed:raise ServiceError('voice receipt speed mismatch')
@@ -980,8 +1187,9 @@ class WorkbenchService:
         self._prepare_highlights(j,p,d,x)
         final,report=render_job(x,self.cfg,d,cancel,progress)
         if x['settings']['voice']:
-            worker=Path(self.cfg.project_src)/'workbench'/('voxcpm_worker.py' if engine=='vox' else 'tts_worker.py')
-            report['voice_calibration']={'input_sha256':j['input_sha256'],'worker_sha256':sha256(worker),'engine':engine,'voice':x['settings'].get('vox_voice') if engine=='vox' else x['settings'].get('speaker'),'speed':speed,'voices':copy.deepcopy(receipt['voices'])}
+            worker=Path(self.cfg.project_src)/'workbench'/{'vox':'voxcpm_worker.py','doubao':'doubao_tts_worker.py'}.get(engine,'tts_worker.py')
+            voice_label={'vox':x['settings'].get('vox_voice'),'doubao':x['settings'].get('doubao_voice')}.get(engine, x['settings'].get('speaker'))
+            report['voice_calibration']={'input_sha256':j['input_sha256'],'worker_sha256':sha256(worker),'engine':engine,'voice':voice_label,'speed':speed,'voices':copy.deepcopy(receipt['voices'])}
         if cancel():raise Cancelled('render/cancel before export')
         self.queue.update(jid,stage='export',progress=85)
         lexical_under(x['output']['path'], x['output']['path'])
@@ -998,7 +1206,7 @@ class WorkbenchService:
             raise ServiceError('render/input snapshot changed before commit')
         def commit(cand):
             p_now=self.store.get_product(j['product_id']);q_now=cand[jid]
-            try: lease_ok=capture_lease(x['output']['path'])==x['output'].get('_lease')
+            try: lease_ok=lease_matches(x['output']['path'],x['output'].get('_lease'))
             except Exception: lease_ok=False
             return (lease_ok and (p_now.get('source') or {}).get('path')==(x.get('source') or {}).get('path') and (p_now.get('output') or {}).get('path')==(x.get('output') or {}).get('path') and q_now.get('input_sha256')==j.get('input_sha256') and self._snapshot_fresh(x))
         with self.store.lock,self.queue.lock:

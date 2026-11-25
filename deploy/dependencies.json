@@ -104,8 +104,7 @@
   },
   "observed_runtime": "observed-runtime.json",
   "requirements": {
-    "embedding": "requirements-embedding.txt",
-    "tts": "requirements-tts.txt"
+    "embedding": "requirements-embedding.txt"
   },
   "python_version": "3.13.14",
   "cuda_index": "https://download.pytorch.org/whl/cu130"

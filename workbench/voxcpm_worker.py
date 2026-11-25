@@ -123,10 +123,18 @@ def _model_factory(model_path: Path):
         from voxcpm import VoxCPM
     except Exception as exc:
         raise RuntimeError("VoxCPM 2.0.3 环境不可用，请运行可选安装程序") from exc
+    # macOS/CPU port: CUDA when present, Apple MPS otherwise, CPU last.
+    import torch
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+        device = "mps"
+    else:
+        device = "cpu"
     # local_files_only and a local path make accidental downloads impossible.
     return VoxCPM.from_pretrained(
         str(model_path), load_denoiser=False, local_files_only=True,
-        optimize=False, device="cuda",
+        optimize=False, device=device,
     )
 
 

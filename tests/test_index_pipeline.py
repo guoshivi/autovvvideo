@@ -87,7 +87,7 @@ class _PipeIndexer(Indexer):
         self.rec.encode(payloads)
         return [[1.0, 0.0] for _ in payloads]
 
-    def _slice_file(self, p, n, tmp, fp):
+    def _slice_file(self, p, n, tmp, fp, frames_dir=None):
         self.rec.clip_enter()
         try:
             # a real slice is an ffmpeg process taking hundreds of ms; the stub

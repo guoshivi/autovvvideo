@@ -1,8 +1,35 @@
 from pathlib import Path
-import hashlib,json,time,uuid,os,copy,math,subprocess,shutil
+import hashlib,json,time,uuid,os,copy,math,subprocess,shutil,sys
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from .browser import FolderBrowser,VIDEO_EXT,reject_links
+# NVENC 只在真的有 NVIDIA 驱动时可用；homebrew 的 ffmpeg 往往带着 h264_nvenc
+# 编码器却没有显卡，跑起来必然失败，所以按 nvidia-smi 是否存在来判断。
+_HAS_NVENC = sys.platform != 'darwin' and shutil.which('nvidia-smi') is not None
+# torchcodec（transformers 的视频解码后端）需要**共享库版** FFmpeg。
+# macOS 上常见的是静态 ffmpeg（单个可执行文件，没有 .dylib），此时
+# `import torchcodec.decoders` 会抛 OSError；探测一次后改用 ffmpeg 抽帧。
+_FRAMES_PER_WINDOW = 4
+_TC_OK = None
+def video_decode_available():
+    """能否用 torchcodec 原生解码视频。
+
+    仅仅 `import torchcodec` 不会失败（core 是懒加载的），必须真的 dlopen
+    一次 libtorchcodec_core*.dylib 才能判断：只有共享库版 FFmpeg 的机器才过得去。
+    可用环境变量 AVV_VIDEO_DECODE=0/1 强制走抽帧或视频通道。
+    """
+    global _TC_OK
+    if _TC_OK is not None:return _TC_OK
+    forced=os.environ.get('AVV_VIDEO_DECODE')
+    if forced in ('0','1'):
+        _TC_OK=(forced=='1');return _TC_OK
+    try:
+        from torchcodec import _internally_replaced_utils as _u
+        _u.load_core_libraries()
+        _TC_OK=True
+    except Exception:
+        _TC_OK=False
+    return _TC_OK
 def _same_source(a,b):
     try:return os.path.normcase(str(Path(a).resolve()))==os.path.normcase(str(Path(b).resolve()))
     except OSError:return os.path.normcase(str(a))==os.path.normcase(str(b))
@@ -19,16 +46,25 @@ class ProductionEmbedder:
     synthetic=False
     def __init__(self,model_dir):
         import torch
-        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():raise RuntimeError('index/load: CUDA BF16 required; no CPU/fake fallback')
+        # macOS/CPU port: prefer CUDA, then Apple MPS, then CPU.
+        if torch.cuda.is_available():device='cuda'
+        elif torch.backends.mps.is_available():device='mps'
+        else:device='cpu'
         from reference.core.videopipe.embedder import Embedder
-        self.model=Embedder(model_dir,mode='text_vision',preset='fast',device='cuda')
+        self.model=Embedder(model_dir,mode='text_vision',preset='fast',device=device)
     def encode_media(self,payload):return self.model.encode_media(payload)
     def encode_media_many(self,payloads):return self.model.encode_media_many(payloads)
     def encode_texts(self,texts):return self.model.encode_texts(texts)
     def close(self):
         self.model=None
         import gc,torch
-        gc.collect();torch.cuda.empty_cache()
+        gc.collect()
+        try:
+            if torch.cuda.is_available():torch.cuda.empty_cache()
+        except Exception:pass
+        try:
+            if getattr(torch.backends,'mps',None) and torch.backends.mps.is_available():torch.mps.empty_cache()
+        except Exception:pass
 def encode_many(embedder,payloads):
     """Embed several clips in one call when the embedder supports it.
 
@@ -253,7 +289,28 @@ class Indexer:
             if not entry_valid(entry):return
             ck.write(json.dumps(entry,ensure_ascii=False,allow_nan=False)+'\n');ck.flush()
         except (OSError,ValueError):pass
-    def _slice_file(self,p,n,tmp,fp):
+    def _sample_frames(self,clip,frames_dir,n,k):
+        """用 ffmpeg 在片段内均匀抽几帧，作为图像输入喂给 embedder。
+
+        这是 torchcodec 不可用时的替代路径（macOS 上通常只有静态 ffmpeg）。
+        抽帧数与视频模式的软 token 预算同量级，对“按文案选镜头”没有实质影响。
+        """
+        folder=frames_dir/f'{n}-{k}';folder.mkdir(parents=True,exist_ok=True)
+        try:duration=probe_video(clip,self.ffprobe)
+        except Exception:duration=1.0
+        files=[]
+        r=None
+        for i in range(_FRAMES_PER_WINDOW):
+            t=max(0.0,min(max(duration-0.02,0.0),duration*(i+0.5)/_FRAMES_PER_WINDOW))
+            f=folder/f'f{i}.jpg'
+            r=subprocess.run([str(self.ffmpeg),'-nostdin','-n','-v','error','-ss',f'{t:.3f}','-i',str(clip),
+                              '-frames:v','1','-q:v','3',str(f)],capture_output=True,text=True,timeout=120)
+            if r.returncode==0 and f.exists() and f.stat().st_size>0:files.append(str(f))
+        if not files:
+            tail=(r.stderr if r is not None else '')[-200:]
+            raise ValueError(f'index/frames: 无法从 {clip.name} 抽帧 {tail}')
+        return files
+    def _slice_file(self,p,n,tmp,fp,frames_dir=None):
         """Cut every window of one source file.
 
         This runs on a slicer thread, in parallel with the embedder: file N+1 is
@@ -276,16 +333,24 @@ class Indexer:
                 # path on the GPU instead of falling back to CPU libx264.
                 gpu=[str(self.ffmpeg),'-nostdin','-n','-v','error','-hwaccel','cuda','-hwaccel_output_format','cuda','-ss',str(start),'-t',str(sec),'-i',str(p),'-map','0:v:0','-an','-vf','scale_cuda=w=-2:h=480:format=yuv420p','-c:v','h264_nvenc','-preset','p1','-cq','28',str(clip)]
                 cpu=[str(self.ffmpeg),'-nostdin','-n','-v','error','-ss',str(start),'-t',str(sec),'-i',str(p),'-map','0:v:0','-an','-vf','scale=-2:480','-c:v','libx264','-preset','ultrafast','-crf','28',str(clip)]
-                r=subprocess.run(gpu,capture_output=True,text=True,timeout=max(60,int(sec*10)))
-                if r.returncode or not self._clip_ok(clip):
-                    try:clip.unlink()
-                    except OSError:pass
-                    r=subprocess.run(cpu,capture_output=True,text=True,timeout=max(60,int(sec*10)))
+                if not _HAS_NVENC:
+                    r=subprocess.run(cpu,capture_output=True,text=True,timeout=max(60,int(sec*10)))  # no NVIDIA NVENC: CPU path only
+                else:
+                    r=subprocess.run(gpu,capture_output=True,text=True,timeout=max(60,int(sec*10)))
+                    if r.returncode or not self._clip_ok(clip):
+                        try:clip.unlink()
+                        except OSError:pass
+                        r=subprocess.run(cpu,capture_output=True,text=True,timeout=max(60,int(sec*10)))
                 if r.returncode or not self._clip_ok(clip):
                     try:size=clip.stat().st_size
                     except OSError:size=-1
                     raise ValueError(f'index/window: {p.name} {start}: rc={r.returncode} size={size} {r.stderr[-400:]}')
-                out.append((start,sec,{'video':[str(clip)]},clip))
+                if video_decode_available():
+                    payload={'video':[str(clip)]}
+                else:
+                    # 没有共享库 FFmpeg：torchcodec 用不了，改抽帧走图像通道。
+                    payload={'image':self._sample_frames(clip,frames_dir or tmp,n,len(out))}
+                out.append((start,sec,payload,clip))
             return duration,out
         except BaseException:
             self._discard_clips(tmp,n);raise
@@ -307,12 +372,14 @@ class Indexer:
         resumed=self._load_checkpoint(ckpt,src,model_identity,settings)
         if resumed:prev=resumed
         rid=uuid.uuid4().hex;tmp=self.root/(rid+'.tmp');tmp.mkdir(exist_ok=False)
+        # 抽帧结果放独立目录（不放进 tmp，避免被打包进索引目录）。
+        frames_dir=self.root/(rid+'.frames');frames_dir.mkdir(exist_ok=False)
         # Staging directories of builds that never finished (killed, or paused
         # and then abandoned). Only old ones are removed, so a concurrent
         # instance is never touched. The current build's own staging dir is
         # excluded explicitly.
-        for stale in self.root.glob('*.tmp'):
-            if stale.name==tmp.name:continue
+        for stale in list(self.root.glob('*.tmp'))+list(self.root.glob('*.frames')):
+            if stale.name in (tmp.name,frames_dir.name):continue
             try:
                 if time.time()-stale.stat().st_mtime>24*3600:shutil.rmtree(stale)
             except OSError:pass
@@ -349,7 +416,7 @@ class Indexer:
                     if old is not None:
                         entries[i]=old;reused+=1
                         self._journal(ck,entries[i]);report();continue
-                    pending.append((i,p,fp,pool.submit(self._slice_file,p,i,tmp,fp)))
+                    pending.append((i,p,fp,pool.submit(self._slice_file,p,i,tmp,fp,frames_dir)))
                 # 2. harvest one finished file, in file order
                 if pending and pending[0][3].done():
                     i,p,fp,f=pending.popleft()
@@ -406,6 +473,7 @@ class Indexer:
             # Slicer threads must be stopped before the staging directory is
             # removed: rmtree first could race a slicer still writing a clip.
             pool.shutdown(wait=True,cancel_futures=True)
+            shutil.rmtree(frames_dir,ignore_errors=True)
             if not published:shutil.rmtree(tmp,ignore_errors=True)
     def is_obsolete(self,rec):
         try:

@@ -34,7 +34,7 @@ def decode(ffmpeg,path,out,with_audio,cancel=None,timeout=900):
         return y
     return None
 
-def verify_media(path,ffmpeg,ffprobe,timeline,expected=None,voice_wavs=None,mode='silent',cancel=None,timeout=900,eos_receipts=None,frozen_voice_pcm=None,expected_engine='qwen',sentence_gap_seconds=None,width=1080,height=1920,voice_gain=1.0):
+def verify_media(path,ffmpeg,ffprobe,timeline,expected=None,voice_wavs=None,mode='silent',cancel=None,timeout=900,eos_receipts=None,frozen_voice_pcm=None,expected_engine='vox',sentence_gap_seconds=None,width=1080,height=1920,voice_gain=1.0):
     """Verify a final file against the immutable original-clock PCM contract.
 
     ``expected`` is the complete, read-only final PCM master.  For mixed audio,
@@ -187,6 +187,22 @@ def verify_media(path,ffmpeg,ffprobe,timeline,expected=None,voice_wavs=None,mode
             checks['eos']={'applicable':False,'reason':'media-only validation; model EOS receipt not supplied'}
         else:
             def valid_eos(r):
+                if expected_engine=='doubao':
+                    # 云端配音没有本地解码器可观察 EOS：只对「服务端明确返回
+                    # code=0 且拼出了音频」这件事收据化，字段类型照旧严格。
+                    required={'engine','code','objects','chunks','audio_bytes','chars',
+                              'speaker','resource_id','request_id','complete'}
+                    if not isinstance(r,dict) or not required.issubset(r):return False
+                    if type(r['engine']) is not str or r['engine']!='doubao':return False
+                    if r['complete'] is not True:return False
+                    if type(r['code']) is not int or r['code']!=0:return False
+                    for key in ('objects','chunks','audio_bytes','chars'):
+                        if type(r[key]) is not int or r[key]<=0:return False
+                    if not isinstance(r['speaker'],str) or not r['speaker'].strip():return False
+                    rid=r['resource_id']
+                    if not isinstance(rid,str) or not (rid.startswith('seed-tts-') or rid.startswith('seed-icl-')):return False
+                    if not isinstance(r['request_id'],str) or len(r['request_id'])<8:return False
+                    return True
                 if expected_engine=='vox':
                     # This branch is a receipt of the stop observer, not a
                     # user assertion.  Require every observed field with

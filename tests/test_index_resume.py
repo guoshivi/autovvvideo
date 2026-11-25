@@ -39,7 +39,7 @@ class _StubIndexer(Indexer):
         self.error = error
         self.visited = []
 
-    def _slice_file(self, p, n, tmp, fp):
+    def _slice_file(self, p, n, tmp, fp, frames_dir=None):
         self.visited.append(p.name)
         return 10.0, [(0.0, 10.0, {'video': [str(p)], 'name': p.name}, None)]
 

@@ -2,6 +2,7 @@ from dataclasses import dataclass,field,asdict
 from pathlib import Path
 import json,ipaddress
 from .ai_endpoint import normalize_endpoint
+from .voice_engines import check_doubao_endpoint
 class ConfigError(ValueError):pass
 @dataclass
 class RuntimeConfig:
@@ -13,6 +14,11 @@ class RuntimeConfig:
     # these fields because Vox is an opt-in installation.
     voxcpm_python:str='';voxcpm_model:str='';voxcpm_cache:str='';filters_python:str=''
     ai_api_key:str='';ai_base_url:str='https://api.deepseek.com';ai_model:str='deepseek-chat'
+    # 豆包语音合成（火山引擎·云端）。留空则视为未启用：配音引擎选 doubao 时会
+    # 明确提示去「豆包设置」填密钥，不影响 Vox 本地配音。
+    doubao_tts_endpoint:str='https://openspeech.bytedance.com/api/v3/tts/unidirectional'
+    doubao_tts_api_key:str='';doubao_tts_app_id:str='';doubao_tts_access_key:str=''
+    doubao_tts_resource_id:str='seed-tts-2.0';doubao_tts_voice:str='zh_female_vv_uranus_bigtts'
     @classmethod
     def from_dict(cls,d):
         unknown=set(d)-set(cls.__dataclass_fields__)
@@ -36,9 +42,18 @@ class RuntimeConfig:
         if not isinstance(self.ai_model,str) or not self.ai_model:raise ConfigError('ai_model must be a nonempty string')
         for k in ('voxcpm_python','voxcpm_model','voxcpm_cache','filters_python'):
             if not isinstance(getattr(self,k),str):raise ConfigError(f'{k} must be a string')
+        for k in ('doubao_tts_api_key','doubao_tts_app_id','doubao_tts_access_key','doubao_tts_resource_id','doubao_tts_voice'):
+            if not isinstance(getattr(self,k),str):raise ConfigError(f'{k} must be a string')
+        try:check_doubao_endpoint(self.doubao_tts_endpoint)
+        except ValueError as e:raise ConfigError(str(e)) from None
         return self
     def production_validate(self):
-        for k in ('model_dir','tts_model','ffmpeg','ffprobe','fdk_encoder','tts_python','embedding_python','font_path','gpu_lock_path'):
+        # tts_model / tts_python 属于已下线的 Qwen 配音环境，不再列为必填；
+        # 字段仍然保留，方便老配置读写，但留空不影响启动。
+        for k in ('model_dir','ffmpeg','ffprobe','fdk_encoder','embedding_python','font_path','gpu_lock_path'):
             if not getattr(self,k):raise ConfigError(f'production config missing {k}')
+        if self.voxcpm_python or self.voxcpm_model:
+            for k in ('voxcpm_python','voxcpm_model','voxcpm_cache'):
+                if not getattr(self,k):raise ConfigError(f'Vox 已启用但缺少 {k}')
         return self
     def to_dict(self):return asdict(self)

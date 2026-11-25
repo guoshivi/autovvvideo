@@ -10,8 +10,13 @@ Only text is handled here; ffmpeg/libass does the actual burn-in.
 from __future__ import annotations
 
 import re
+import sys
 
 LEGACY = 'legacy'
+
+# libass 按“字体族名”匹配，不是文件路径：Windows 上是微软雅黑，macOS 上
+# 没有这个族名，必须换成系统自带的中文字体，否则会落到不确定的替代字体。
+DEFAULT_FONT = 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei'
 
 # Colours are ASS BGR (&HAABBGGRR).  A trailing & closes the override value.
 ASS_PRESETS = {
@@ -182,7 +187,7 @@ def _fit_size(text: str, width: int, base: int, margin: int = 72) -> int:
 
 def build_ass(text: str, style: str, size: int = 54, bottom: int = 380,
               width: int = 1080, height: int = 1920,
-              font: str = 'Microsoft YaHei', hold: str = '9:59:59.99',
+              font: str = DEFAULT_FONT, hold: str = '9:59:59.99',
               marks=(), auto: bool = True, single_line: bool = True) -> str:
     """Build a one-sentence ASS script.
 

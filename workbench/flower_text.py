@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import sys
 from functools import lru_cache
 import unicodedata
 from pathlib import Path
@@ -63,20 +64,24 @@ def _style_font(style: str, font_path: str | None) -> str | None:
             return str(p)
     return font_path
 
-_FONT_CANDIDATES = (
+_FONT_CANDIDATES_WIN = (
     'C:/Windows/Fonts/msyhbd.ttc',
     'C:/Windows/Fonts/msyh.ttc',
-    '/System/Library/Fonts/STHeiti Medium.ttc',
-    '/System/Library/Fonts/Hiragino Sans GB.ttc',
 )
+_FONT_CANDIDATES_MAC = (
+    '/System/Library/Fonts/PingFang.ttc',
+    '/System/Library/Fonts/Hiragino Sans GB.ttc',
+    '/System/Library/Fonts/STHeiti Medium.ttc',
+)
+_FONT_CANDIDATES = _FONT_CANDIDATES_MAC if sys.platform == 'darwin' else _FONT_CANDIDATES_WIN
 
 
 def _font(size: int, font_path: str | None = None) -> ImageFont.FreeTypeFont:
     candidates = []
     if font_path:
         p = Path(font_path)
-        candidates.append(str(p.with_name('msyhbd.ttc')))
-        candidates.append(str(p))
+        if p.is_file():
+            candidates.append(str(p))
     candidates.extend(_FONT_CANDIDATES)
     for item in candidates:
         try:
