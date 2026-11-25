@@ -138,26 +138,37 @@ def gpu_guard(cfg):
 _GPU_BUSY_MEM_MB=1500      # used VRAM above which a job must wait
 _GPU_BUSY_UTIL=5           # utilization percent above which a job must wait
 def _parse_smi_rows(text):
-    """Parse `nvidia-smi --query-gpu=index,memory.used,utilization.gpu
-    --format=csv,noheader,nounits` into [(index,used_mb,util_pct), ...].
+    """Parse `nvidia-smi --query-gpu=index,memory.used,utilization.gpu,memory.total
+    --format=csv,noheader,nounits` into [(index,used_mb,util_pct,total_mb), ...].
 
     Fail-closed: a non-empty line that is not a well-formed row makes the whole
     output untrusted, so None is returned and the caller must refuse the run.
     Never return an empty list for non-empty garbage -- that used to read as
-    'GPU idle' and let a job through."""
+    'GPU idle' and let a job through.
+
+    WDDM driver quirk (observed on 616.92): the nounits query can report
+    memory in KB while the formatted output shows MiB.  Sanity-bind each row
+    against memory.total -- if used exceeds twice total, scale it down by 1024
+    once; if it still exceeds twice total the reading is garbage and None is
+    returned."""
     rows=[]
     for line in (text or '').strip().splitlines():
         line=line.strip()
         if not line:continue
         f=[x.strip() for x in line.split(',')]
-        if len(f)!=3:return None
-        try:rows.append((int(f[0]),int(f[1]),int(f[2])))
+        if len(f)!=4:return None
+        try:
+            idx,used,util,total=int(f[0]),int(f[1]),int(f[2]),int(f[3])
         except ValueError:return None
+        if used<0 or util<0 or total<=0:return None
+        if used>2*total:used//=1024
+        if used>2*total:return None
+        rows.append((idx,used,util,total))
     return rows or None
-def _gpu_busy_reason(rows):
+def _gpu_busy_reason(rows,mem_mb=_GPU_BUSY_MEM_MB,util_pct=_GPU_BUSY_UTIL):
     """Return a human-readable reason when any GPU is genuinely busy, else None."""
-    for _,mem,util in rows:
-        if mem>_GPU_BUSY_MEM_MB or util>_GPU_BUSY_UTIL:
+    for _,mem,util,_total in rows:
+        if mem>mem_mb or util>util_pct:
             return (f'显卡正忙，稍等几秒再试（别的程序正在用 GPU：显存 {mem}MB、占用 {util}%，'
                     f'可能是游戏、ComfyUI 或刚跑完的任务）')
     return None
@@ -184,13 +195,15 @@ def _gpu_preflight_once(cfg):
         if q['queue_running'] or q['queue_pending']:raise ServiceError('显卡正忙：ComfyUI 正在出图，等它跑完再点「开始出片」')
     if not _GPU_PREFLIGHT_STRICT:
         return  # macOS/CPU port: no NVIDIA tooling here; the internal gpu lock still serializes jobs
-    r=subprocess.run(['nvidia-smi','--query-gpu=index,memory.used,utilization.gpu','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=30)
+    r=subprocess.run(['nvidia-smi','--query-gpu=index,memory.used,utilization.gpu,memory.total','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=30)
     if r.returncode or not r.stdout.strip():raise ServiceError('GPU preflight nvidia-smi unavailable')
     rows=_parse_smi_rows(r.stdout)
     # Fail-closed: unparseable nvidia-smi output must refuse the run, never be
     # read as "the GPU is idle".
     if rows is None:raise ServiceError('GPU preflight nvidia-smi malformed')
-    reason=_gpu_busy_reason(rows)
+    reason=_gpu_busy_reason(rows,
+                            getattr(cfg,'gpu_busy_mem_mb',_GPU_BUSY_MEM_MB),
+                            getattr(cfg,'gpu_busy_util',_GPU_BUSY_UTIL))
     if reason:raise ServiceError(reason)
 class WorkbenchService:
     def __init__(self,cfg,store,queue,embedder_factory=None,start=True):
@@ -524,9 +537,12 @@ class WorkbenchService:
         (workdir/'voice-request.json').write_text(json.dumps(request,ensure_ascii=False),encoding='utf8')
         use_lock=bool(getattr(self.cfg,'gpu_lock_path',''))
         with self.gpu_mutex:
-            if getattr(self.cfg,'model_dir',''): gpu_preflight(self.cfg)
+            # 豆包是纯云端合成，不占用本地 GPU；跳过 GPU 预检，避免桌面
+            # 常驻显存/利用率触发误报的"显卡正忙"（gpu_guard 仍串行化）。
+            _need_gpu=getattr(self.cfg,'model_dir','') and engine!='doubao'
+            if _need_gpu: gpu_preflight(self.cfg)
             with gpu_guard(self.cfg) if use_lock else _null():
-                if getattr(self.cfg,'model_dir',''): gpu_preflight(self.cfg)
+                if _need_gpu: gpu_preflight(self.cfg)
                 try:
                     run_owned(command,cwd=self.cfg.project_src,timeout=self.cfg.max_stage_seconds,cancel=cancel,log_dir=workdir)
                 except StageError as exc:

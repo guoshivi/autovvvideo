@@ -14,6 +14,8 @@ class RuntimeConfig:
     # these fields because Vox is an opt-in installation.
     voxcpm_python:str='';voxcpm_model:str='';voxcpm_cache:str='';filters_python:str=''
     ai_api_key:str='';ai_base_url:str='https://api.deepseek.com';ai_model:str='deepseek-chat'
+    # GPU 预检阈值（可按机器覆盖：桌面常驻显存/利用率高的机器可放宽，默认值不变）
+    gpu_busy_mem_mb:int=1500;gpu_busy_util:int=5
     # 豆包语音合成（火山引擎·云端）。留空则视为未启用：配音引擎选 doubao 时会
     # 明确提示去「豆包设置」填密钥，不影响 Vox 本地配音。
     doubao_tts_endpoint:str='https://openspeech.bytedance.com/api/v3/tts/unidirectional'
@@ -44,6 +46,8 @@ class RuntimeConfig:
             if not isinstance(getattr(self,k),str):raise ConfigError(f'{k} must be a string')
         for k in ('doubao_tts_api_key','doubao_tts_app_id','doubao_tts_access_key','doubao_tts_resource_id','doubao_tts_voice'):
             if not isinstance(getattr(self,k),str):raise ConfigError(f'{k} must be a string')
+        for k in ('gpu_busy_mem_mb','gpu_busy_util'):
+            if type(getattr(self,k)) is not int or getattr(self,k)<0:raise ConfigError(f'{k} must be a nonnegative integer')
         try:check_doubao_endpoint(self.doubao_tts_endpoint)
         except ValueError as e:raise ConfigError(str(e)) from None
         return self
