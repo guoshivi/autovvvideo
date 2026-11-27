@@ -1,4 +1,5 @@
 import json
+import pathlib
 
 import pytest
 
@@ -116,3 +117,21 @@ def test_coefficient_that_overflows_its_range_is_rejected_at_load(tmp_path):
     }), encoding='utf8')
     with pytest.raises(ValueError, match='outside'):
         packs.load_effect(bad)
+
+
+def test_apple_double_sidecars_are_ignored():
+    """macOS writes ._x.json next to x.json when a folder is copied/packed.
+
+    They are binary and would raise UnicodeDecodeError if the loader globbed
+    them; a pack file is never a dotfile, so they must be skipped silently.
+    """
+    junk = pathlib.Path(packs.EFFECT_DIR) / '._punch.json'
+    junk.write_bytes(b'\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        sidecar')
+    try:
+        packs._cache.clear()
+        ids = [e['id'] for e in packs.effects()]
+    finally:
+        junk.unlink()
+        packs._cache.clear()
+    assert 'punch' in ids
+    assert not [i for i in ids if i.startswith('._')]

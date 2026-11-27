@@ -134,6 +134,11 @@ def effects():
         return _cache['effects']
     found = {}
     for path in sorted(EFFECT_DIR.glob('*.json')):
+        # macOS drops AppleDouble sidecars (._name.json) into a folder whenever it
+        # is copied to a non-HFS volume or packed by Finder/tar with xattrs.  They
+        # are binary and would fail as UTF-8; a pack file is never a dotfile.
+        if path.name.startswith('.'):
+            continue
         effect = load_effect(path)
         if effect['id'] in found:
             raise ValueError(f'packs: duplicate effect id {effect["id"]!r}')
