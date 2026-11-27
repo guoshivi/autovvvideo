@@ -1,7 +1,8 @@
 """Measured script-to-duration planning helpers."""
 from dataclasses import dataclass,asdict
 import math
-from .pacing import estimate_slot_seconds,sentence_slot_seconds
+from . import music as _music
+from .pacing import estimate_slot_seconds,sentence_slot_seconds,snap_slot,beat_seconds
 
 @dataclass(frozen=True)
 class TimingEstimate:
@@ -72,10 +73,17 @@ def estimate_timing(lines,index_record,*,speed=1.0,receipts=None,default_cps=4.0
     # exist.  For the estimate fallback, adjust the neutral 4 cps baseline.
     if not calibrated:cps=max(1.0,min(8.0,float(default_cps)*speed))
     settings=settings or {}
+    beat=beat_seconds(_music.bpm_for(settings.get('bgm_path'))) if settings.get('beat_sync') else 0.0
     if settings.get('voice',True):
         gap=settings.get('sentence_gap_seconds')
-        if gap is None:seconds=sum(math.ceil(estimate_slot_seconds(len(line),cps)*30)/30 for line in lines)
-        else:seconds=sum(math.ceil(sentence_slot_seconds(len(line)/cps,gap,is_last=i==len(lines)-1)*30)/30 for i,line in enumerate(lines))
+        # Fold slot by slot: a snapped cut shifts every later sentence, so the
+        # estimate has to carry the running start just like the render does.
+        seconds=0.0;elapsed=0.0
+        for i,line in enumerate(lines):
+            want=estimate_slot_seconds(len(line),cps) if gap is None else sentence_slot_seconds(len(line)/cps,gap,is_last=i==len(lines)-1)
+            if beat:want=snap_slot(elapsed,want,beat,is_last=i==len(lines)-1)
+            span=math.ceil(want*30)/30
+            seconds+=span;elapsed+=span
     else:seconds=sum(math.ceil(max(2.0,min(8,max(1.8,len(line)/5)))*30)/30 for line in lines)
     seconds+=sum(float((settings.get(k) or {}).get('seconds') or 0) for k in ('intro','outro'))
     covered=min(len(windows),len(lines))

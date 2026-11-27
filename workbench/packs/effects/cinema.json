@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "kind": "filter",
+  "id": "cinema",
+  "name": "电影感",
+  "category": "调色",
+  "order": 30,
+  "description": "高对比、降饱和、阴影偏冷，最重的一档调色",
+  "template": "eq=contrast={contrast}:saturation={saturation},colorbalance=rs={rs}:bs={bs}",
+  "params": {
+    "contrast": {
+      "base": 1.0,
+      "slope": 0.12,
+      "min": 1.0,
+      "max": 1.12
+    },
+    "saturation": {
+      "base": 1.0,
+      "slope": -0.08,
+      "min": 0.92,
+      "max": 1.0
+    },
+    "rs": {
+      "base": 0.0,
+      "slope": 0.03,
+      "min": 0.0,
+      "max": 0.03
+    },
+    "bs": {
+      "base": 0.0,
+      "slope": -0.03,
+      "min": -0.03,
+      "max": 0.0
+    }
+  }
+}

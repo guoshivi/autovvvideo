@@ -4,6 +4,7 @@ from pathlib import Path
 import json, mimetypes, os, hashlib, time, tempfile
 from email.message import Message
 from contextlib import ExitStack
+from . import packs, motion, wrap
 from .media import range_response,sha256
 from .browser import BrowserError
 from . import music, flower_text
@@ -173,6 +174,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     tail=Path(str(r)).name or str(r).rstrip('/\\')
                     roots.append({'id':i,'name':tail,'path':str(r)})
                 return self._json(roots)
+            if u.path=='/api/capabilities':
+                # What this build can actually do: the effect directory and the
+                # motion presets, so the page never hardcodes a list that the
+                # backend has already outgrown.
+                self._json({'effects':packs.slot_menu(),'motion_presets':list(motion.PRESETS),
+                            'merge_overlays':wrap.enabled()});return
             if u.path=='/api/ai-settings':return self._json(svc.ai_settings())
             if u.path=='/api/stickers':
                 self._json([{'id':k,'meaning':v} for k,v in ICON_MEANINGS.items()]);return

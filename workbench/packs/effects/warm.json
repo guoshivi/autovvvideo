@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "kind": "filter",
+  "id": "warm",
+  "name": "暖调",
+  "category": "调色",
+  "order": 20,
+  "description": "整体拉暖，偏人像/食物/生活",
+  "template": "colorbalance=rs={rs}:gs={gs}:bs={bs}",
+  "params": {
+    "rs": {
+      "base": 0.0,
+      "slope": 0.08,
+      "min": 0.0,
+      "max": 0.08
+    },
+    "gs": {
+      "base": 0.0,
+      "slope": 0.02,
+      "min": 0.0,
+      "max": 0.02
+    },
+    "bs": {
+      "base": 0.0,
+      "slope": -0.06,
+      "min": -0.06,
+      "max": 0.0
+    }
+  }
+}

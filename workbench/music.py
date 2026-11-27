@@ -69,6 +69,20 @@ def _load() -> list[dict]:
     return out
 
 
+def bpm_for(path) -> float:
+    """Tempo of the track a settings path points at, 0 when unknown."""
+    name = Path(str(path or '')).name
+    if not name:
+        return 0.0
+    for row in _load():
+        if row["file"] == name:
+            try:
+                return float(row["bpm"] or 0)
+            except (TypeError, ValueError):
+                return 0.0
+    return 0.0
+
+
 def list_tracks() -> list[dict]:
     return _load()
 

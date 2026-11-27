@@ -16,6 +16,7 @@ BREATH_FLOOR_DB = -30.0
 BREATH_WINDOW_MS = 50
 BREATH_FADE_MS = 8
 BREATH_MAX_SHARE = 0.25
+BEAT_SNAP_MAX_SECONDS = 0.30
 
 
 def voice_slot_seconds(voice_seconds: float) -> float:
@@ -25,6 +26,58 @@ def voice_slot_seconds(voice_seconds: float) -> float:
         voice_seconds + SENTENCE_GAP_SECONDS,
         min(SENTENCE_MIN_SECONDS, voice_seconds + SENTENCE_PAUSE_CAP_SECONDS),
     )
+
+
+def beat_seconds(bpm) -> float:
+    """Seconds per beat for a track tempo, or 0 when the tempo is unknown."""
+    try:
+        value = float(bpm or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return 60.0 / value
+
+
+def snap_cut_up(end_seconds, beat, divisions=2, max_snap=BEAT_SNAP_MAX_SECONDS, origin=0.0):
+    """Move an intended cut to the next grid line, later only.
+
+    Extending is the only safe direction: a slot may never end up shorter than
+    the voice it carries, and every downstream contract (frame accounting,
+    voice margin, master length) assumes slots only grow.  When the next grid
+    line is too far away the cut stays where the sentence put it, so a slow
+    track does not pad every line into dead air.
+    """
+    end = float(end_seconds)
+    # ``beat`` is seconds per beat -- callers convert a tempo once with
+    # beat_seconds(bpm) and pass the result to every slot of the film.
+    try:
+        beat = float(beat or 0)
+    except (TypeError, ValueError):
+        return end
+    if not math.isfinite(beat) or beat <= 0:
+        return end
+    grid = beat / max(1, int(divisions))
+    if grid <= 0:
+        return end
+    steps = math.ceil((end - float(origin)) / grid - 1e-9)
+    snapped = float(origin) + steps * grid
+    if snapped - end > float(max_snap) + 1e-9:
+        return end
+    return snapped
+
+
+def snap_slot(start_seconds, want_seconds, beat, *, is_last=False, divisions=2):
+    """Snap one sentence's slot so its cut lands on the grid."""
+    start = float(start_seconds)
+    want = float(want_seconds)
+    try:
+        span = float(beat or 0)
+    except (TypeError, ValueError):
+        span = 0.0
+    if is_last or not math.isfinite(span) or span <= 0:
+        return want
+    return snap_cut_up(start + want, beat, divisions=divisions, origin=0.0) - start
 
 
 def estimate_slot_seconds(chars: int, cps: float) -> float:

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "kind": "filter",
+  "id": "clear",
+  "name": "清透",
+  "category": "调色",
+  "order": 10,
+  "description": "轻微提对比、提亮、微增饱和，适合室内偏灰的素材",
+  "template": "eq=contrast={contrast}:brightness={brightness}:saturation={saturation}",
+  "params": {
+    "contrast": {
+      "base": 1.0,
+      "slope": 0.08,
+      "min": 1.0,
+      "max": 1.08
+    },
+    "brightness": {
+      "base": 0.0,
+      "slope": 0.018,
+      "min": 0.0,
+      "max": 0.018
+    },
+    "saturation": {
+      "base": 1.0,
+      "slope": 0.06,
+      "min": 1.0,
+      "max": 1.06
+    }
+  }
+}

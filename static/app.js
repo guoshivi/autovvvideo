@@ -26,6 +26,7 @@ async function load(){try{setErr('');if(state.draftProductId==null||state.draftP
   if(!state.product&&!state.noAutoSelect&&state.products.length)state.product=state.products[state.products.length-1];
   state.jobs=await api('/api/jobs'+(state.product?'?product_id='+state.product.id:''));
   try{state.prefs=await api('/api/prefs')}catch(e){state.prefs={cleanup_after_success:true}}
+  try{state.caps=await api('/api/capabilities')}catch(e){state.caps=null}
   if(state.product)state.product=state.products.find(p=>p.id===state.product.id)||null;
   if(!state.roots.length){try{state.roots=await api('/api/roots')}catch(e){}}
   try{state.music=await api('/api/music')}catch(e){state.music=[]}
@@ -36,7 +37,26 @@ async function load(){try{setErr('');if(state.draftProductId==null||state.draftP
   state.needReload=false;
 }catch(e){state.needReload=true;setErr('服务暂不可用：'+e.message+'（稍等片刻会自动恢复）')}}
 /* ---------- 设置：读取/保存（记住上次选择） ---------- */
-const DEFAULTS={voice:true,subtitles:true,speaker:'Serena',voice_engine:'vox',vox_voice:'natural_female',doubao_voice:'zh_female_vv_uranus_bigtts',speed:1.0,sentence_gap_seconds:null,target_seconds:0,shot_reuse:1,subtitle_size:54,subtitle_bottom:380,subtitle_border:3,subtitle_style:'classic',highlight_source:'ai',subtitle_highlight:true,sticker_enabled:true,sfx_enabled:true,flower_enabled:true,flower_style:'auto',flower_density:'high',dedup:'off',beauty:false,beauty_strength:0.25,visual_filter:'original',visual_filter_strength:0.35,bgm:false,bgm_path:'',bgm_volume:0.2,voice_volume:1,pronunciations:[],subtitle_overrides:[],cover:null,intro:null,outro:null,logo_enabled:false,logo_path:'',logo_sha256:'',logo_pos:'tr',logo_scale:0.16,logo_opacity:0.9,overlay_enabled:false,overlay_images:[],watermark_enabled:false,watermark_text:'',watermark_pos:'br',watermark_size:36,watermark_opacity:0.6};
+const DEFAULTS={voice:true,subtitles:true,speaker:'Serena',voice_engine:'vox',vox_voice:'natural_female',doubao_voice:'zh_female_vv_uranus_bigtts',speed:1.0,sentence_gap_seconds:null,target_seconds:0,shot_reuse:1,subtitle_size:54,subtitle_bottom:380,subtitle_border:3,subtitle_style:'classic',highlight_source:'ai',subtitle_highlight:true,sticker_enabled:true,sfx_enabled:true,flower_enabled:true,flower_style:'auto',flower_density:'high',dedup:'off',beauty:false,beauty_strength:0.25,visual_filter:'original',visual_filter_strength:0.35,bgm:false,bgm_path:'',bgm_volume:0.2,voice_volume:1,pronunciations:[],subtitle_overrides:[],cover:null,intro:null,outro:null,logo_enabled:false,logo_path:'',logo_sha256:'',logo_pos:'tr',logo_scale:0.16,logo_opacity:0.9,overlay_enabled:false,overlay_images:[],watermark_enabled:false,watermark_text:'',watermark_pos:'br',watermark_size:36,watermark_opacity:0.6,beat_sync:false,motion:null};
+function caps(){return state.caps||{effects:{},motion_presets:['slide-in','pop-in','rise','swing']}}
+const MOTION_LABEL={'slide-in':'滑入','pop-in':'弹出','rise':'上升','swing':'摇摆'};
+function effectOptions(cur){
+  const groups=caps().effects||{};let out=`<option value="original" ${!cur||cur==='original'?'selected':''}>原画</option>`;
+  for(const cat of Object.keys(groups)){const rows=groups[cat]||[];if(!rows.length)continue;
+    out+=`<optgroup label="${esc(cat)}">`+rows.map(r=>`<option value="${esc(r.id)}" ${cur===r.id?'selected':''}>${esc(r.name)}</option>`).join('')+'</optgroup>'}
+  return out}
+function motionOptions(cur){
+  let out=`<option value="none" ${!cur?'selected':''}>不动</option>`;
+  for(const name of (caps().motion_presets||[]))out+=`<option value="${esc(name)}" ${cur===name?'selected':''}>${esc(MOTION_LABEL[name]||name)}</option>`;
+  return out}
+function motionValue(s){
+  const st=$('#motionSticker'),fl=$('#motionFlower');
+  const prev=(s&&s.motion)||{};
+  const pick=(el,key)=>el?el.value:((prev[key]&&prev[key].preset)||'none');
+  const a=pick(st,'sticker'),b=pick(fl,'flower'),out={};
+  if(a&&a!=='none')out.sticker={preset:a};
+  if(b&&b!=='none')out.flower={preset:b};
+  return Object.keys(out).length?out:null}
 function productSettings(){return Object.assign({},DEFAULTS,state.product&&state.product.settings||{})}
 function hydrateSettings(){if(state.product&&state.settingsTimers&&state.settingsTimers[state.product.id])return;
   const s=productSettings();
@@ -86,6 +106,8 @@ function collectSettings(){const s=productSettings();
     pronunciations:Array.isArray(state.pronunciations)?state.pronunciations.filter(r=>r&&r.from&&r.to).map(r=>({from:String(r.from),to:String(r.to)})):[],
     subtitle_overrides:Array.isArray(state.subtitleOverrides)?state.subtitleOverrides.map(x=>String(x||'').slice(0,200)):[],
     cover:cover,intro:card(state.intro),outro:card(state.outro),
+    beat_sync:$('#beatSync')?$('#beatSync').checked:!!s.beat_sync,
+    motion:motionValue(s),
     width:$('#aspect')?($('#aspect').value==='16:9'?1920:1080):Number(s.width||1080),
     height:$('#aspect')?($('#aspect').value==='16:9'?1080:1920):Number(s.height||1920)}}
 function persistSettings(){if(!state.product)return;const productId=state.product.id;let snapshot;
@@ -269,10 +291,10 @@ function removePron(i){if(!Array.isArray(state.pronunciations))return;state.pron
 
 
 const PACK_PRESETS=[
-  {id:'clean',name:'清爽口播',desc:'白字黄重点 · 轻包装',style:'linear-gradient(135deg,#eef2ff,#e0f2fe)',sub:'classic',size:54,bottom:380,flStyle:'auto',flDensity:'normal',sticker:false,sfx:false,flower:true},
-  {id:'energy',name:'高能带货',desc:'荧光大字 · 高频花字',style:'linear-gradient(135deg,#fff1f2,#ffedd5)',sub:'neon',size:66,bottom:380,flStyle:'burst_red',flDensity:'max',sticker:true,sfx:true,flower:true},
-  {id:'premium',name:'高级质感',desc:'纯白极简 · 金色画框',style:'linear-gradient(135deg,#f8fafc,#f1f5f9)',sub:'minimal',size:42,bottom:380,flStyle:'frame_gold',flDensity:'low',sticker:false,sfx:false,flower:true},
-  {id:'festival',name:'节日促销',desc:'暖橙字幕 · 绶带横幅',style:'linear-gradient(135deg,#fff7ed,#fef3c7)',sub:'orange',size:66,bottom:380,flStyle:'ribbon_badge',flDensity:'high',sticker:true,sfx:true,flower:true},
+  {id:'clean',name:'清爽口播',desc:'白字黄重点 · 轻包装',style:'linear-gradient(135deg,#eef2ff,#e0f2fe)',sub:'classic',size:54,bottom:380,flStyle:'auto',flDensity:'normal',sticker:false,sfx:false,flower:true,beat:false,motion:null},
+  {id:'energy',name:'高能带货',desc:'荧光大字 · 高频花字 · 卡点',style:'linear-gradient(135deg,#fff1f2,#ffedd5)',sub:'neon',size:66,bottom:380,flStyle:'burst_red',flDensity:'max',sticker:true,sfx:true,flower:true,beat:true,motion:{sticker:{preset:'pop-in'},flower:{preset:'pop-in'}}},
+  {id:'premium',name:'高级质感',desc:'纯白极简 · 金色画框 · 慢起',style:'linear-gradient(135deg,#f8fafc,#f1f5f9)',sub:'minimal',size:42,bottom:380,flStyle:'frame_gold',flDensity:'low',sticker:false,sfx:false,flower:true,beat:false,motion:{flower:{preset:'rise'}}},
+  {id:'festival',name:'节日促销',desc:'暖橙字幕 · 绶带横幅 · 摇摆',style:'linear-gradient(135deg,#fff7ed,#fef3c7)',sub:'orange',size:66,bottom:380,flStyle:'ribbon_badge',flDensity:'high',sticker:true,sfx:true,flower:true,beat:true,motion:{sticker:{preset:'swing'},flower:{preset:'rise'}}},
 ];
 function renderPresetGallery(){
   const host=$('#secOther');if(!host)return;
@@ -285,6 +307,10 @@ function applyPreset(id){
   set('#subStyle',p.sub);set('#subSize',p.size);set('#subPos',p.bottom);
   set('#flowerStyle',p.flStyle);set('#flowerDensity',p.flDensity);
   set('#stickerOn',p.sticker);set('#sfxOn',p.sfx);set('#flowerOn',p.flower);
+  const bt=$('#beatSync');if(bt&&p.beat!==undefined)bt.checked=!!p.beat;
+  const mo=p.motion||{};
+  set('#motionSticker',(mo.sticker&&mo.sticker.preset)||'none');
+  set('#motionFlower',(mo.flower&&mo.flower.preset)||'none');
   persistSettings();renderSubtitleGallery();renderFlowerGallery();toast('已套用：'+p.name);
 }
 
@@ -427,7 +453,10 @@ function renderScript(){const el=$('#secScript');if(!el)return;
 <label>画面比例 <select id="aspect" onchange="persistSettings()"><option value="9:16" ${Number(s.width)===1920?'':'selected'}>竖屏 9:16</option><option value="16:9" ${Number(s.width)===1920?'selected':''}>横屏 16:9</option></select></label>
 <label>去重 <select id="dedup" onchange="persistSettings()"><option value="off" ${s.dedup==='off'?'selected':''}>关闭</option><option value="light" ${s.dedup==='light'?'selected':''}>轻度</option><option value="double" ${s.dedup==='double'?'selected':''}>双重（保持文字方向）</option></select></label>
 <label>人物轻美颜 <span class="row"><input id="beauty" type="checkbox" ${s.beauty?'checked':''} onchange="persistSettings()"><input id="beautyStrength" type="range" min="0" max="1" step="0.05" value="${Number(s.beauty_strength??.25)}" oninput="persistSettings()"></span></label>
-<label>画面滤镜 <span class="row"><select id="visualFilter" onchange="persistSettings()"><option value="original" ${s.visual_filter==='original'?'selected':''}>原画</option><option value="clear" ${s.visual_filter==='clear'?'selected':''}>清透</option><option value="warm" ${s.visual_filter==='warm'?'selected':''}>暖色</option><option value="cinema" ${s.visual_filter==='cinema'?'selected':''}>电影</option></select><input id="visualFilterStrength" type="range" min="0" max="1" step="0.05" value="${Number(s.visual_filter_strength??.35)}" oninput="persistSettings()"></span></label>
+<label>画面滤镜 <span class="row"><select id="visualFilter" onchange="persistSettings()">${effectOptions(s.visual_filter)}</select><input id="visualFilterStrength" type="range" min="0" max="1" step="0.05" value="${Number(s.visual_filter_strength??.35)}" oninput="persistSettings()"></span></label>
+<label><input id="beatSync" type="checkbox" ${s.beat_sync?'checked':''} onchange="persistSettings()"> 卡点（切点对齐 BGM 节拍）</label>
+<label>贴纸动效 <select id="motionSticker" onchange="persistSettings()">${motionOptions(s.motion&&s.motion.sticker&&s.motion.sticker.preset)}</select></label>
+<label>花字动效 <select id="motionFlower" onchange="persistSettings()">${motionOptions(s.motion&&s.motion.flower&&s.motion.flower.preset)}</select></label>
 <label>同镜头重复上限 <select id="shotReuse" onchange="persistSettings()"><option value="0" ${Number(s.shot_reuse)===0?'selected':''}>不限</option><option value="1" ${Number(s.shot_reuse)===1?'selected':''}>1 次</option><option value="2" ${Number(s.shot_reuse)===2?'selected':''}>2 次</option><option value="3" ${Number(s.shot_reuse)===3?'selected':''}>3 次</option></select></label>
 <label>BGM <span class="row"><button class="secondary small" id="bgmBtn" onclick="openPicker('bgm')">${state.bgm?('BGM：'+esc(state.bgm.name||'已选')):'选择 BGM 文件'}</button><button class="secondary small" id="bgmClear" onclick="clearBgm()" style="${state.bgm?'':'display:none'}">清除</button></span></label>
 <label>BGM 音量 <span class="row"><input id="bgmVol" type="range" min="0" max="100" step="5" value="${Math.round(Number(s.bgm_volume??0.2)*100)}" oninput="onBgmVol()"> <b id="bgmVolVal">${Math.round(Number(s.bgm_volume??0.2)*100)}%</b></span></label>

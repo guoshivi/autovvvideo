@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "kind": "filter",
+  "id": "punch",
+  "name": "锐利冲击",
+  "category": "质感",
+  "order": 10,
+  "description": "加锐 + 提对比，卡点处用来\"炸\"一下",
+  "template": "unsharp=5:5:{amount}:5:5:0,eq=contrast={contrast}",
+  "params": {
+    "amount": {
+      "base": 0.0,
+      "slope": 2.0,
+      "min": 0.0,
+      "max": 2.0
+    },
+    "contrast": {
+      "base": 1.0,
+      "slope": 0.15,
+      "min": 1.0,
+      "max": 1.15
+    }
+  }
+}
