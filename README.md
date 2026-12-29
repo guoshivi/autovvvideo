@@ -112,6 +112,17 @@ git pull
 powershell -ExecutionPolicy Bypass -File .\update.ps1
 ```
 
+## 与 `ai-video-factory` 联动（可选）
+
+本工作台可完全独立运行，也支持通过右侧 **「工坊」** Tab 按需勾选联动 [guoshivi/ai-video-factory](https://github.com/guoshivi/ai-video-factory)（自动探测同级 `../ai-video-factory`，也可在 `workbench.config.json` 指定 `factory_root` / `factory_python`）：
+
+- **人声侧链闪避混音**：纯 NumPy 实现，说话自动压低 BGM（可脱离 `ai-video-factory` 独立勾选）。
+- **Remotion 高级渲染版**：复用本机语义选镜与 Vox / 豆包配音，额外渲染 **20 套视觉风格 × 20 套商业配色**（400 种组合，支持色卡点击与随机搭配）转场成片。
+- **生成 3:4 高点击封面**：额外输出 `1242×1660` PNG 封面。
+- **6 维度自动打分**：调用 `score_video.py` 生成 100 分制质检报告 JSON。
+
+所有开关默认关闭，不勾选时 100% 走原生 FFmpeg 管线；附加产物挂载在 `report['factory']` 下并通过 `/api/factory-media/<job_id>/<video|cover|score>` 提供访问。
+
 ## 安全与网络
 
 - 服务默认只监听 `127.0.0.1`（本机）。**不要直接暴露到公网**。

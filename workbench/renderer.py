@@ -547,6 +547,11 @@ def render_job(job,config,jobdir,cancel=None,progress=None):
         bgm=Path(s['bgm_path']);reject_links(bgm)
         if sha256(bgm)!=job['bgm_sha256']:raise ValueError('render/BGM SHA changed')
         music=_bgm_master(config,d,bgm,len(master),s['bgm_volume'],cancel)
+        if s.get('factory_ducking_enabled') and s.get('voice'):
+            from .factory_bridge import duck_bgm
+            music=duck_bgm(mix_voice,music,sr=24000,floor=0.28)
+            mix_fit=mix_fit or {}
+            mix_fit['sidechain_ducking']=True
         master=master+music
         peak=float(np.max(np.abs(master)))
         if peak>MIX_PRE_CAP:
