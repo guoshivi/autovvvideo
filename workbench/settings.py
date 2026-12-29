@@ -58,7 +58,7 @@ def _check_cover(v):
 
 @dataclass(frozen=True)
 class ProductionSettings:
-    voice:bool=False;speaker:str='Serena';voice_engine:str='vox';vox_voice:str='natural_female';doubao_voice:str='zh_female_vv_uranus_bigtts';subtitles:bool=True;subtitle_size:int=54;subtitle_bottom:int=380;subtitle_border:int=3;subtitle_style:str='classic';highlight_source:str='ai';subtitle_highlight:bool=True;sticker_enabled:bool=True;sfx_enabled:bool=True;flower_enabled:bool=True;flower_style:str='auto';flower_density:str='high';bgm:bool=False;bgm_path:str='';bgm_volume:float=0.20;dedup:str='off';beauty:bool=False;beauty_strength:float=0.25;visual_filter:str='original';visual_filter_strength:float=0.35;speed:float=1.0;sentence_gap_seconds:Optional[float]=None;target_seconds:int=0;shot_reuse:int=1;cover:Optional[dict]=None;intro:Optional[dict]=None;outro:Optional[dict]=None;width:int=1080;height:int=1920;fps:int=30;codec:str='h264';logo_enabled:bool=False;logo_path:str='';logo_sha256:str='';logo_pos:str='tr';logo_scale:float=0.16;logo_opacity:float=0.9;watermark_enabled:bool=False;watermark_text:str='';watermark_pos:str='br';watermark_size:int=36;watermark_opacity:float=0.6;voice_volume:float=1.0;pronunciations:Optional[list]=None;subtitle_overrides:Optional[list]=None;overlay_enabled:bool=False;overlay_images:Optional[list]=None;motion:Optional[dict]=None;beat_sync:bool=False;factory_remotion_enabled:bool=False;factory_style:str='editorial';factory_accent:str='champagne_gold';factory_cover_3x4:bool=False;factory_ducking_enabled:bool=False;factory_score_enabled:bool=False
+    voice:bool=False;speaker:str='Serena';voice_engine:str='vox';vox_voice:str='natural_female';doubao_voice:str='zh_female_vv_uranus_bigtts';subtitles:bool=True;subtitle_size:int=54;subtitle_bottom:int=380;subtitle_border:int=3;subtitle_style:str='classic';highlight_source:str='ai';subtitle_highlight:bool=True;sticker_enabled:bool=True;sfx_enabled:bool=True;flower_enabled:bool=True;flower_style:str='auto';flower_density:str='high';bgm:bool=False;bgm_path:str='';bgm_volume:float=0.20;dedup:str='off';beauty:bool=False;beauty_strength:float=0.25;visual_filter:str='original';visual_filter_strength:float=0.35;speed:float=1.0;sentence_gap_seconds:Optional[float]=None;target_seconds:int=0;shot_reuse:int=1;cover:Optional[dict]=None;intro:Optional[dict]=None;outro:Optional[dict]=None;width:int=1080;height:int=1920;fps:int=30;codec:str='h264';logo_enabled:bool=False;logo_path:str='';logo_sha256:str='';logo_pos:str='tr';logo_scale:float=0.16;logo_opacity:float=0.9;watermark_enabled:bool=False;watermark_text:str='';watermark_pos:str='br';watermark_size:int=36;watermark_opacity:float=0.6;voice_volume:float=1.0;pronunciations:Optional[list]=None;subtitle_overrides:Optional[list]=None;overlay_enabled:bool=False;overlay_images:Optional[list]=None;motion:Optional[dict]=None;beat_sync:bool=False;factory_remotion_enabled:bool=False;factory_style:str='editorial';factory_accent:str='champagne_gold';factory_cover_3x4:bool=False;factory_ducking_enabled:bool=False;factory_score_enabled:bool=False;factory_auto_random:bool=False;factory_brand_tag:str='';factory_title:str='';factory_output_dir:str='';factory_ducking_floor:float=0.28;factory_transition_frames:int=8;factory_concurrency:int=4
     @classmethod
     def from_dict(cls,d):
         if set(d)-set(cls.__dataclass_fields__):raise ValueError('unknown production setting')
@@ -141,9 +141,15 @@ class ProductionSettings:
         if self.cover is not None:_check_cover(self.cover)
         if self.intro is not None:_check_card(self.intro,'片头')
         if self.outro is not None:_check_card(self.outro,'片尾')
-        for k in ('factory_remotion_enabled','factory_cover_3x4','factory_ducking_enabled','factory_score_enabled'):
+        for k in ('factory_remotion_enabled','factory_cover_3x4','factory_ducking_enabled','factory_score_enabled','factory_auto_random'):
             if type(getattr(self,k)) is not bool:raise ValueError(f'{k} must be boolean')
-        if self.factory_style not in _FACTORY_STYLES:raise ValueError('factory_style 需为 '+','.join(sorted(_FACTORY_STYLES)))
-        if self.factory_accent not in _FACTORY_ACCENTS:raise ValueError('factory_accent 需为 '+','.join(sorted(_FACTORY_ACCENTS)))
+        if self.factory_style!='auto' and self.factory_style not in _FACTORY_STYLES:raise ValueError('factory_style 需为 auto 或 '+','.join(sorted(_FACTORY_STYLES)))
+        if self.factory_accent!='auto' and self.factory_accent not in _FACTORY_ACCENTS:raise ValueError('factory_accent 需为 auto 或 '+','.join(sorted(_FACTORY_ACCENTS)))
+        for k in ('factory_brand_tag','factory_title','factory_output_dir'):
+            v=getattr(self,k)
+            if not isinstance(v,str) or len(v)>260 or any(ord(c)<32 for c in v):raise ValueError(f'{k} 字符串无效')
+        if type(self.factory_ducking_floor) not in (int,float) or not 0.05<=float(self.factory_ducking_floor)<=0.90:raise ValueError('BGM 闪避底音量需在 0.05–0.90')
+        if type(self.factory_transition_frames) is not int or not 0<=self.factory_transition_frames<=18:raise ValueError('转场帧数需为 0–18 的整数')
+        if type(self.factory_concurrency) is not int or not 1<=self.factory_concurrency<=8:raise ValueError('渲染并发数需为 1–8 的整数')
         return self
     def snapshot(self):return asdict(self)

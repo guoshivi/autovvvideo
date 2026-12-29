@@ -549,9 +549,10 @@ def render_job(job,config,jobdir,cancel=None,progress=None):
         music=_bgm_master(config,d,bgm,len(master),s['bgm_volume'],cancel)
         if s.get('factory_ducking_enabled') and s.get('voice'):
             from .factory_bridge import duck_bgm
-            music=duck_bgm(mix_voice,music,sr=24000,floor=0.28)
+            dfloor=max(0.05,min(0.90,float(s.get('factory_ducking_floor',0.28) or 0.28)))
+            music=duck_bgm(mix_voice,music,sr=24000,floor=dfloor)
             mix_fit=mix_fit or {}
-            mix_fit['sidechain_ducking']=True
+            mix_fit['sidechain_ducking']={'floor':dfloor}
         master=master+music
         peak=float(np.max(np.abs(master)))
         if peak>MIX_PRE_CAP:

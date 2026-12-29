@@ -1217,7 +1217,12 @@ class WorkbenchService:
             report['voice_calibration']={'input_sha256':j['input_sha256'],'worker_sha256':sha256(worker),'engine':engine,'voice':voice_label,'speed':speed,'voices':copy.deepcopy(receipt['voices'])}
         if factory_bridge.has_post_render_flags(x.get('settings') or {}):
             self.queue.update(jid,stage='factory',progress=78)
-            report['factory']=factory_bridge.run_post_render(self.cfg,x,d,final,report,product_name=str(p.get('name') or ''),cancel=cancel)
+            recent_combos=[]
+            for old in sorted(self.queue.all(j['product_id']),key=lambda z:z.get('created_at') or 0):
+                rf=((old.get('report') or {}).get('factory') or {})
+                if rf.get('style') and rf.get('accent'):
+                    recent_combos.append((str(rf['style']),str(rf['accent'])))
+            report['factory']=factory_bridge.run_post_render(self.cfg,x,d,final,report,product_name=str(p.get('name') or ''),cancel=cancel,job_id=jid,recent_combos=recent_combos)
         if cancel():raise Cancelled('render/cancel before export')
         self.queue.update(jid,stage='export',progress=85)
         lexical_under(x['output']['path'], x['output']['path'])

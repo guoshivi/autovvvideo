@@ -7,13 +7,16 @@ is not installed.
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -45,6 +48,7 @@ STYLES = (
     {"id": "price_tag", "name": "大促爆款", "group": "商业高定"},
 )
 STYLE_IDS = {s["id"] for s in STYLES}
+STYLE_NAME = {s["id"]: s["name"] for s in STYLES}
 
 ACCENTS = (
     {"id": "champagne_gold", "name": "香槟暖金", "primary": "#FFE033", "paperBg": "#F4EFE6", "paperAccent": "#9C5B32"},
@@ -69,6 +73,79 @@ ACCENTS = (
     {"id": "promo_scarlet", "name": "大促赤焰", "primary": "#FFE400", "paperBg": "#FFF1F0", "paperAccent": "#DC2626"},
 )
 ACCENT_IDS = {a["id"] for a in ACCENTS}
+ACCENT_NAME = {a["id"]: a["name"] for a in ACCENTS}
+
+
+def pick_combo(
+    settings: Dict[str, Any],
+    seed_hint: str = "",
+    recent: Optional[List[Tuple[str, str]]] = None,
+) -> Tuple[str, str, bool]:
+    """Pick (style_id, accent_id, was_randomized), avoiding recent combos when random."""
+    auto_all = bool(settings.get("factory_auto_random"))
+    req_style = str(settings.get("factory_style") or "editorial")
+    req_accent = str(settings.get("factory_accent") or "champagne_gold")
+    rand_style = auto_all or req_style == "auto"
+    rand_accent = auto_all or req_accent == "auto"
+
+    if not rand_style and not rand_accent:
+        return req_style, req_accent, False
+
+    rng = random.Random(seed_hint) if seed_hint else random.Random()
+    recent_pairs = set(recent or [])
+    recent_styles = {s for s, _ in (recent or [])[-8:]}
+    recent_accents = {a for _, a in (recent or [])[-8:]}
+
+    style_pool = [s["id"] for s in STYLES]
+    accent_pool = [a["id"] for a in ACCENTS]
+
+    if rand_style:
+        fresh_styles = [x for x in style_pool if x not in recent_styles]
+        chosen_style = rng.choice(fresh_styles or style_pool)
+    else:
+        chosen_style = req_style
+
+    if rand_accent:
+        fresh_accents = [x for x in accent_pool if x not in recent_accents and (chosen_style, x) not in recent_pairs]
+        chosen_accent = rng.choice(fresh_accents or [x for x in accent_pool if (chosen_style, x) not in recent_pairs] or accent_pool)
+    else:
+        chosen_accent = req_accent
+
+    return chosen_style, chosen_accent, True
+
+
+def _safe_seg(text: str, fallback: str = "video") -> str:
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (text or "").strip()).strip(". ")
+    return (s[:40] or fallback)
+
+
+def _export_custom_copy(
+    out_dir_raw: str,
+    product_name: str,
+    job_id: str,
+    style: str,
+    accent: str,
+    outputs: Dict[str, Any],
+) -> Dict[str, str]:
+    raw = (out_dir_raw or "").strip()
+    if not raw:
+        return {}
+    day = datetime.datetime.now().strftime("%Y-%m-%d")
+    dest_dir = Path(raw) / _safe_seg(product_name, "默认商品") / day
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{_safe_seg(product_name, 'video')}_{style}_{accent}_{job_id[:6]}"
+    exported: Dict[str, str] = {}
+    for key, ext in (("video", ".mp4"), ("cover", ".png"), ("score", ".json")):
+        meta = outputs.get(key)
+        if not isinstance(meta, dict) or not meta.get("path"):
+            continue
+        src = Path(meta["path"])
+        if not src.is_file():
+            continue
+        dst = dest_dir / f"{stem}{ext}"
+        shutil.copy2(src, dst)
+        exported[key] = str(dst)
+    return exported
 
 
 def resolve_root(cfg: Any) -> Optional[Path]:
@@ -162,6 +239,8 @@ def run_post_render(
     report: Dict[str, Any],
     product_name: str = "",
     cancel: Any = None,
+    job_id: str = "",
+    recent_combos: Optional[List[Tuple[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Invoke `bridge_from_autovvvideo.py` for whichever factory checkboxes are enabled."""
     s = job.get("settings") or {}
@@ -171,14 +250,20 @@ def run_post_render(
         "cover_3x4": bool(s.get("factory_cover_3x4")),
         "ducking": bool(s.get("factory_ducking_enabled")),
         "score": bool(s.get("factory_score_enabled")),
+        "auto_random": bool(s.get("factory_auto_random")),
     }
+    seed_hint = f"{job_id}|{job.get('variant', 0)}|{job.get('selection_rank', 0)}"
+    chosen_style, chosen_accent, randomized = pick_combo(s, seed_hint=seed_hint, recent=recent_combos)
     out_dir = Path(jobdir) / "factory"
     if not st["available"]:
         return {
             "ok": False,
             "flags": flags,
-            "style": s.get("factory_style", "editorial"),
-            "accent": s.get("factory_accent", "champagne_gold"),
+            "style": chosen_style,
+            "accent": chosen_accent,
+            "style_name": STYLE_NAME.get(chosen_style, chosen_style),
+            "accent_name": ACCENT_NAME.get(chosen_accent, chosen_accent),
+            "randomized": randomized,
             "outputs": {},
             "errors": {"factory": "未检测到 ai-video-factory 项目目录或桥接脚本（可在 config 中设置 factory_root）"},
         }
@@ -186,18 +271,22 @@ def run_post_render(
         return {"ok": False, "flags": flags, "outputs": {}, "errors": {"factory": "已取消"}}
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Persist a snapshot that includes resolved voice paths & highlights for the standalone bridge
+    custom_title = str(s.get("factory_title") or "").strip()
+    custom_brand = str(s.get("factory_brand_tag") or "").strip() or "实拍精选"
+    ducking_floor = max(0.05, min(0.90, float(s.get("factory_ducking_floor", 0.28) or 0.28)))
+    transition_frames = max(0, min(18, int(s.get("factory_transition_frames", 8) if s.get("factory_transition_frames") is not None else 8)))
+    concurrency = max(1, min(8, int(s.get("factory_concurrency", 4) or 4)))
+
     snap = {
         "lines": list(job.get("lines") or []),
         "voices": list(job.get("voices") or []),
         "highlights": list(job.get("highlights") or []),
         "settings": dict(s),
-        "product_name": product_name or "",
+        "product_name": custom_title or product_name or "",
     }
     snap_path = out_dir / "bridge_input.json"
     snap_path.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Copy job's report.json next to snap only if needed (bridge reads jobdir/report.json)
     ffmpeg_path = (getattr(cfg, "ffmpeg", "") or "").strip()
     ffmpeg_dir = str(Path(ffmpeg_path).resolve().parent) if ffmpeg_path else ""
 
@@ -211,12 +300,21 @@ def run_post_render(
         "--out-dir",
         str(out_dir.resolve()),
         "--style",
-        str(s.get("factory_style") or "editorial"),
+        chosen_style,
         "--accent",
-        str(s.get("factory_accent") or "champagne_gold"),
+        chosen_accent,
+        "--brand-tag",
+        custom_brand[:24],
+        "--transition-frames",
+        str(transition_frames),
+        "--ducking-floor",
+        f"{ducking_floor:.2f}",
+        "--concurrency",
+        str(concurrency),
     ]
-    if product_name:
-        cmd.extend(["--title", product_name[:24]])
+    title_val = (custom_title or product_name or "").strip()
+    if title_val:
+        cmd.extend(["--title", title_val[:24]])
     if ffmpeg_dir:
         cmd.extend(["--ffmpeg-dir", ffmpeg_dir])
     if flags["remotion"]:
@@ -250,8 +348,11 @@ def run_post_render(
         return {
             "ok": False,
             "flags": flags,
-            "style": s.get("factory_style", "editorial"),
-            "accent": s.get("factory_accent", "champagne_gold"),
+            "style": chosen_style,
+            "accent": chosen_accent,
+            "style_name": STYLE_NAME.get(chosen_style, chosen_style),
+            "accent_name": ACCENT_NAME.get(chosen_accent, chosen_accent),
+            "randomized": randomized,
             "outputs": {},
             "errors": {"factory": str(e)},
         }
@@ -261,6 +362,21 @@ def run_post_render(
         try:
             data = json.loads(receipt_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                data["style"] = data.get("style") or chosen_style
+                data["accent"] = data.get("accent") or chosen_accent
+                data["style_name"] = STYLE_NAME.get(data["style"], data["style"])
+                data["accent_name"] = ACCENT_NAME.get(data["accent"], data["accent"])
+                data["randomized"] = randomized
+                # Optional copy to user-configured custom output directory
+                custom_out = str(s.get("factory_output_dir") or "").strip()
+                if custom_out:
+                    try:
+                        data["exported_paths"] = _export_custom_copy(
+                            custom_out, product_name, job_id or Path(jobdir).name,
+                            data["style"], data["accent"], data.get("outputs") or {},
+                        )
+                    except Exception as ex:
+                        data.setdefault("errors", {})["export_dir"] = str(ex)
                 return data
         except Exception:
             pass
@@ -268,8 +384,11 @@ def run_post_render(
     return {
         "ok": res.returncode == 0,
         "flags": flags,
-        "style": s.get("factory_style", "editorial"),
-        "accent": s.get("factory_accent", "champagne_gold"),
+        "style": chosen_style,
+        "accent": chosen_accent,
+        "style_name": STYLE_NAME.get(chosen_style, chosen_style),
+        "accent_name": ACCENT_NAME.get(chosen_accent, chosen_accent),
+        "randomized": randomized,
         "outputs": {},
         "errors": {"factory": tail or f"bridge exited with code {res.returncode}"},
     }
@@ -284,6 +403,10 @@ def public_summary(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "ok": bool(f.get("ok")),
         "style": f.get("style"),
         "accent": f.get("accent"),
+        "style_name": f.get("style_name") or STYLE_NAME.get(str(f.get("style") or ""), f.get("style")),
+        "accent_name": f.get("accent_name") or ACCENT_NAME.get(str(f.get("accent") or ""), f.get("accent")),
+        "randomized": bool(f.get("randomized")),
+        "exported_paths": f.get("exported_paths") or {},
         "flags": f.get("flags") or {},
         "errors": f.get("errors") or {},
     }

@@ -37,7 +37,7 @@ async function load(){try{setErr('');if(state.draftProductId==null||state.draftP
   state.needReload=false;
 }catch(e){state.needReload=true;setErr('服务暂不可用：'+e.message+'（稍等片刻会自动恢复）')}}
 /* ---------- 设置：读取/保存（记住上次选择） ---------- */
-const DEFAULTS={voice:true,subtitles:true,speaker:'Serena',voice_engine:'vox',vox_voice:'natural_female',doubao_voice:'zh_female_vv_uranus_bigtts',speed:1.0,sentence_gap_seconds:null,target_seconds:0,shot_reuse:1,subtitle_size:54,subtitle_bottom:380,subtitle_border:3,subtitle_style:'classic',highlight_source:'ai',subtitle_highlight:true,sticker_enabled:true,sfx_enabled:true,flower_enabled:true,flower_style:'auto',flower_density:'high',dedup:'off',beauty:false,beauty_strength:0.25,visual_filter:'original',visual_filter_strength:0.35,bgm:false,bgm_path:'',bgm_volume:0.2,voice_volume:1,pronunciations:[],subtitle_overrides:[],cover:null,intro:null,outro:null,logo_enabled:false,logo_path:'',logo_sha256:'',logo_pos:'tr',logo_scale:0.16,logo_opacity:0.9,overlay_enabled:false,overlay_images:[],watermark_enabled:false,watermark_text:'',watermark_pos:'br',watermark_size:36,watermark_opacity:0.6,beat_sync:false,motion:null,factory_remotion_enabled:false,factory_style:'editorial',factory_accent:'champagne_gold',factory_cover_3x4:false,factory_ducking_enabled:false,factory_score_enabled:false};
+const DEFAULTS={voice:true,subtitles:true,speaker:'Serena',voice_engine:'vox',vox_voice:'natural_female',doubao_voice:'zh_female_vv_uranus_bigtts',speed:1.0,sentence_gap_seconds:null,target_seconds:0,shot_reuse:1,subtitle_size:54,subtitle_bottom:380,subtitle_border:3,subtitle_style:'classic',highlight_source:'ai',subtitle_highlight:true,sticker_enabled:true,sfx_enabled:true,flower_enabled:true,flower_style:'auto',flower_density:'high',dedup:'off',beauty:false,beauty_strength:0.25,visual_filter:'original',visual_filter_strength:0.35,bgm:false,bgm_path:'',bgm_volume:0.2,voice_volume:1,pronunciations:[],subtitle_overrides:[],cover:null,intro:null,outro:null,logo_enabled:false,logo_path:'',logo_sha256:'',logo_pos:'tr',logo_scale:0.16,logo_opacity:0.9,overlay_enabled:false,overlay_images:[],watermark_enabled:false,watermark_text:'',watermark_pos:'br',watermark_size:36,watermark_opacity:0.6,beat_sync:false,motion:null,factory_remotion_enabled:false,factory_style:'editorial',factory_accent:'champagne_gold',factory_cover_3x4:false,factory_ducking_enabled:false,factory_score_enabled:false,factory_auto_random:false,factory_brand_tag:'',factory_title:'',factory_output_dir:'',factory_ducking_floor:0.28,factory_transition_frames:8,factory_concurrency:4};
 function caps(){return state.caps||{effects:{},motion_presets:['slide-in','pop-in','rise','swing']}}
 const MOTION_LABEL={'slide-in':'滑入','pop-in':'弹出','rise':'上升','swing':'摇摆'};
 function effectOptions(cur){
@@ -114,6 +114,13 @@ function collectSettings(){const s=productSettings();
     factory_cover_3x4:$('#factoryCover')?$('#factoryCover').checked:!!s.factory_cover_3x4,
     factory_ducking_enabled:$('#factoryDucking')?$('#factoryDucking').checked:!!s.factory_ducking_enabled,
     factory_score_enabled:$('#factoryScore')?$('#factoryScore').checked:!!s.factory_score_enabled,
+    factory_auto_random:$('#factoryAutoRandom')?$('#factoryAutoRandom').checked:!!s.factory_auto_random,
+    factory_brand_tag:$('#factoryBrandTag')?$('#factoryBrandTag').value.trim().slice(0,40):String(s.factory_brand_tag||''),
+    factory_title:$('#factoryTitle')?$('#factoryTitle').value.trim().slice(0,60):String(s.factory_title||''),
+    factory_output_dir:$('#factoryOutputDir')?$('#factoryOutputDir').value.trim().slice(0,260):String(s.factory_output_dir||''),
+    factory_ducking_floor:$('#factoryDuckFloor')?Math.max(.05,Math.min(.90,(Number($('#factoryDuckFloor').value)||28)/100)):Number(s.factory_ducking_floor??0.28),
+    factory_transition_frames:$('#factoryTransFrames')?Math.max(0,Math.min(18,parseInt($('#factoryTransFrames').value,10)||0)):Number(s.factory_transition_frames??8),
+    factory_concurrency:$('#factoryConcurrency')?Math.max(1,Math.min(8,parseInt($('#factoryConcurrency').value,10)||4)):Number(s.factory_concurrency??4),
     width:$('#aspect')?($('#aspect').value==='16:9'?1920:1080):Number(s.width||1080),
     height:$('#aspect')?($('#aspect').value==='16:9'?1080:1920):Number(s.height||1920)}}
 function persistSettings(){if(!state.product)return;const productId=state.product.id;let snapshot;
@@ -500,9 +507,32 @@ function factoryMeta(){
   const accents=(f.accents&&f.accents.length)?f.accents:[{id:'champagne_gold',name:'香槟暖金',primary:'#FFE033',paperBg:'#F4EFE6',paperAccent:'#9C5B32'}];
   return {f,styles,accents};
 }
+function onFactoryAutoRandomToggle(){
+  const on=!!($('#factoryAutoRandom')&&$('#factoryAutoRandom').checked);
+  if(on){
+    if($('#factoryStyle'))$('#factoryStyle').value='auto';
+    if($('#factoryAccent'))$('#factoryAccent').value='auto';
+    document.querySelectorAll('.fswatch').forEach(b=>b.classList.remove('on'));
+  }else{
+    const {styles,accents}=factoryMeta();
+    if($('#factoryStyle')&&$('#factoryStyle').value==='auto')$('#factoryStyle').value=styles[0]?.id||'editorial';
+    if($('#factoryAccent')&&$('#factoryAccent').value==='auto'){
+      const id=accents[0]?.id||'champagne_gold';
+      $('#factoryAccent').value=id;
+      document.querySelectorAll('.fswatch').forEach(b=>b.classList.toggle('on',b.dataset.accent===id));
+    }
+  }
+  persistSettings();
+}
+function onFactoryDuckFloorInput(){
+  const el=$('#factoryDuckFloor'),lbl=$('#factoryDuckFloorVal');
+  if(el&&lbl)lbl.textContent=el.value+'%';
+  persistSettings();
+}
 function pickFactoryAccent(id){
   if(!state.product)return;
   const sel=$('#factoryAccent');if(sel)sel.value=id;
+  if(id!=='auto'&&$('#factoryAutoRandom'))$('#factoryAutoRandom').checked=false;
   document.querySelectorAll('.fswatch').forEach(b=>b.classList.toggle('on',b.dataset.accent===id));
   persistSettings();
 }
@@ -512,6 +542,7 @@ function rollFactoryCombo(){
   const s=styles[Math.floor(Math.random()*styles.length)];
   const a=accents[Math.floor(Math.random()*accents.length)];
   const stEl=$('#factoryStyle'),acEl=$('#factoryAccent');
+  if($('#factoryAutoRandom'))$('#factoryAutoRandom').checked=false;
   if(stEl&&s)stEl.value=s.id;
   if(acEl&&a)acEl.value=a.id;
   document.querySelectorAll('.fswatch').forEach(b=>b.classList.toggle('on',b.dataset.accent===a?.id));
@@ -527,29 +558,44 @@ function renderFactoryPanel(){
     :`<span class="fchip warn">未检测到 ai-video-factory</span>`;
   const groups={};
   styles.forEach(x=>{const g=x.group||'其他';(groups[g]=groups[g]||[]).push(x)});
-  const styleOpts=Object.keys(groups).map(g=>`<optgroup label="${esc(g)}">${groups[g].map(x=>`<option value="${esc(x.id)}" ${s.factory_style===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</optgroup>`).join('');
-  const accentOpts=accents.map(x=>`<option value="${esc(x.id)}" ${s.factory_accent===x.id?'selected':''}>${esc(x.name)}</option>`).join('');
+  const styleOpts=`<option value="auto" ${s.factory_style==='auto'?'selected':''}>🎲 每次出片自动随机</option>`+Object.keys(groups).map(g=>`<optgroup label="${esc(g)}">${groups[g].map(x=>`<option value="${esc(x.id)}" ${s.factory_style===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</optgroup>`).join('');
+  const accentOpts=`<option value="auto" ${s.factory_accent==='auto'?'selected':''}>🎲 每次出片自动随机</option>`+accents.map(x=>`<option value="${esc(x.id)}" ${s.factory_accent===x.id?'selected':''}>${esc(x.name)}</option>`).join('');
   const dis=!state.product?'disabled':'';
+  const duckPct=Math.round((Number(s.factory_ducking_floor??0.28))*100);
   const swatches=accents.map(x=>{
     const p=x.primary||'#FFE033',bg=x.paperBg||'#F4EFE6',ac=x.paperAccent||'#9C5B32';
     return `<button type="button" class="fswatch${s.factory_accent===x.id?' on':''}" data-accent="${esc(x.id)}" title="${esc(x.name)}" ${dis} onclick="pickFactoryAccent('${esc(x.id)}')" style="background:linear-gradient(135deg,${p} 0% 42%,${ac} 42% 76%,${bg} 76% 100%)"></button>`;
   }).join('');
   host.innerHTML=`<div class="factory-card">
     <div class="factory-head"><b>联动工坊 · 按需勾选</b><div class="fchips">${badge}</div></div>
-    <p class="muted small" style="margin:4px 0 8px">支持 <b>${styles.length}</b> 套视觉风格 × <b>${accents.length}</b> 套商业配色（共 ${styles.length*accents.length} 种组合）；不勾选时完全走原生 FFmpeg 管线。</p>
+    <p class="muted small" style="margin:4px 0 8px">支持 <b>${styles.length}</b> 套风格 × <b>${accents.length}</b> 套配色（${styles.length*accents.length} 种组合）；不勾选时完全走原生 FFmpeg 管线。</p>
     <label class="factory-opt"><input id="factoryDucking" type="checkbox" ${s.factory_ducking_enabled?'checked':''} ${dis} onchange="persistSettings()"><span><b>人声侧链闪避混音</b><small class="muted">说话时自动压低 BGM，独立可用（纯 NumPy）</small></span></label>
     <label class="factory-opt"><input id="factoryRemotion" type="checkbox" ${s.factory_remotion_enabled?'checked':''} ${dis} onchange="persistSettings()"><span><b>Remotion 高级渲染版</b><small class="muted">复用本机选镜与 Vox/豆包配音，额外渲染转场+卡点字幕成片</small></span></label>
+    <label class="factory-opt factory-opt-auto"><input id="factoryAutoRandom" type="checkbox" ${s.factory_auto_random?'checked':''} ${dis} onchange="onFactoryAutoRandomToggle()"><span><b>每次出片自动随机模板与配色</b><small class="muted">批量出片自动跨版本去重，避免重复风格与色板</small></span></label>
     <div class="factory-sub">
-      <label>风格（${styles.length} 套）<select id="factoryStyle" ${dis} onchange="persistSettings()">${styleOpts}</select></label>
+      <label>风格（${styles.length} 套）<select id="factoryStyle" ${dis} onchange="if(this.value!=='auto'&&$('#factoryAutoRandom'))$('#factoryAutoRandom').checked=false;persistSettings()">${styleOpts}</select></label>
       <label>配色（${accents.length} 套）<select id="factoryAccent" ${dis} onchange="pickFactoryAccent(this.value)">${accentOpts}</select></label>
     </div>
     <div class="fswatch-wrap">
       <div class="fswatch-grid">${swatches}</div>
-      <button type="button" class="secondary small" ${dis} onclick="rollFactoryCombo()">🎲 随机搭配</button>
+      <button type="button" class="secondary small" ${dis} onclick="rollFactoryCombo()">🎲 随机</button>
     </div>
     <label class="factory-opt"><input id="factoryCover" type="checkbox" ${s.factory_cover_3x4?'checked':''} ${dis} onchange="persistSettings()"><span><b>生成 3:4 高点击封面</b><small class="muted">额外输出 1242×1660 PNG（小红书 / 抖音适用）</small></span></label>
     <label class="factory-opt"><input id="factoryScore" type="checkbox" ${s.factory_score_enabled?'checked':''} ${dis} onchange="persistSettings()"><span><b>6 维度自动打分</b><small class="muted">出片后调用 score_video.py 生成 100 分制质检报告</small></span></label>
-    ${f.root?`<div class="muted small" style="margin-top:6px;word-break:break-all">目录：${esc(f.root)}</div>`:''}
+    <details class="factory-custom">
+      <summary>高级自定义（文案 / 闪避 / 转场 / 输出目录）</summary>
+      <div class="factory-cgrid">
+        <label>顶部角标文案<input id="factoryBrandTag" type="text" maxlength="40" placeholder="默认：实拍精选" value="${esc(s.factory_brand_tag||'')}" ${dis} onchange="persistSettings()"></label>
+        <label>封面 / 片头标题<input id="factoryTitle" type="text" maxlength="60" placeholder="留空自动取商品名 / 首句" value="${esc(s.factory_title||'')}" ${dis} onchange="persistSettings()"></label>
+        <label>BGM 闪避底音量 <b id="factoryDuckFloorVal">${duckPct}%</b><input id="factoryDuckFloor" type="range" min="5" max="90" step="1" value="${duckPct}" ${dis} oninput="onFactoryDuckFloorInput()"></label>
+        <div class="factory-row2">
+          <label>转场帧数 (0–18)<input id="factoryTransFrames" type="number" min="0" max="18" step="1" value="${Number(s.factory_transition_frames??8)}" ${dis} onchange="persistSettings()"></label>
+          <label>渲染并发 (1–8)<input id="factoryConcurrency" type="number" min="1" max="8" step="1" value="${Number(s.factory_concurrency??4)}" ${dis} onchange="persistSettings()"></label>
+        </div>
+        <label>工坊产物另存目录（可选）<input id="factoryOutputDir" type="text" maxlength="260" placeholder="留空仅存在任务目录，可填如 D:\\成片\\工坊" value="${esc(s.factory_output_dir||'')}" ${dis} onchange="persistSettings()"></label>
+      </div>
+    </details>
+    ${f.root?`<div class="muted small" style="margin-top:4px;word-break:break-all">工坊目录：${esc(f.root)}</div>`:''}
   </div>`;
 }
 function syncSentenceGapUI(){const voice=$('#voice'),mode=$('#sentenceGapMode'),input=$('#sentenceGap');const muted=!!voice&&!voice.checked;const auto=!mode||mode.value==='auto';if(mode)mode.disabled=muted;if(input){input.disabled=muted||auto;if(auto)input.value=''}}
@@ -909,14 +955,15 @@ function resultsSetFilter(f){state.resultFilter=f;state.resultsPage=1;renderResu
 function resultsSetQuery(q){state.resultQuery=String(q||'').slice(0,80);state.resultsPage=1;renderResults()}
 function resultsGo(d){const pages=Math.max(1,Math.ceil(resultJobs().length/12));const current=Number.parseInt(state.resultsPage,10);state.resultsPage=Math.min(pages,Math.max(1,(Number.isFinite(current)?current:1)+d));renderResults()}
 function resCard(j){const pid=state.product?state.product.id:'';const url=`/api/results/${j.id}?product_id=${pid}`;
-  const f=j.factory;let fbtns='';
+  const f=j.factory;let fbtns='';let ftag='';
   if(f){
+    if(f.style_name||f.accent_name)ftag=` <span class="ftag">${f.randomized?'🎲 ':''}${esc(f.style_name||f.style||'')} × ${esc(f.accent_name||f.accent||'')}</span>`;
     if(f.has_video)fbtns+=`<a class="miniact fmini" href="/api/factory-media/${j.id}/video?product_id=${pid}" target="_blank" rel="noopener">Remotion版</a>`;
     if(f.has_cover)fbtns+=`<a class="miniact fmini" href="/api/factory-media/${j.id}/cover?product_id=${pid}" target="_blank" rel="noopener">3:4封面</a>`;
     if(f.score&&f.score.total_score!=null)fbtns+=`<a class="miniact fmini fscore" href="/api/factory-media/${j.id}/score?product_id=${pid}" target="_blank" rel="noopener" title="评级 ${esc(f.score.grade||'')}">评分 ${esc(f.score.total_score)}</a>`;
     if(!f.ok&&f.errors&&Object.keys(f.errors).length)fbtns+=`<span class="miniact fwarn" title="${esc(Object.values(f.errors).join('; '))}">工坊告警</span>`;
   }
-  return `<article class="rescard" data-job="${j.id}"><div class="resthumb"><img loading="lazy" src="/api/thumbs/${j.id}?product_id=${pid}&v=${Math.floor((j.finished_at||0)*1000)}" alt="" onerror="this.closest('.resthumb').classList.add('noimg')"><a class="playover" href="${url}" target="_blank" rel="noopener" aria-label="播放">▶</a><span class="rdur">${fmtSec(j.duration)}</span></div><div class="resbody"><div class="restitle">「${esc(j.script_summary||'（无标题）')}」 <span class="vchip">v${Number.isInteger(j.variant)?j.variant:0}</span></div><div class="verrow"><span class="vmeta">${fmtBytes(j.bytes)} · ${dayKey(j.finished_at||j.created_at)} ${fmtClock(j.finished_at)}</span><span class="vacts"><a class="miniact" href="${url}" target="_blank" rel="noopener">播放</a><a class="miniact" href="${url}" download="job-${j.id.slice(0,8)}.mp4">下载</a><button class="miniact" onclick="openFolder('${j.id}')">文件夹</button><a class="miniact" href="/api/reports/${j.id}?product_id=${pid}" target="_blank" rel="noopener">报告</a>${fbtns}</span></div></div></article>`}
+  return `<article class="rescard" data-job="${j.id}"><div class="resthumb"><img loading="lazy" src="/api/thumbs/${j.id}?product_id=${pid}&v=${Math.floor((j.finished_at||0)*1000)}" alt="" onerror="this.closest('.resthumb').classList.add('noimg')"><a class="playover" href="${url}" target="_blank" rel="noopener" aria-label="播放">▶</a><span class="rdur">${fmtSec(j.duration)}</span></div><div class="resbody"><div class="restitle">「${esc(j.script_summary||'（无标题）')}」 <span class="vchip">v${Number.isInteger(j.variant)?j.variant:0}</span>${ftag}</div><div class="verrow"><span class="vmeta">${fmtBytes(j.bytes)} · ${dayKey(j.finished_at||j.created_at)} ${fmtClock(j.finished_at)}</span><span class="vacts"><a class="miniact" href="${url}" target="_blank" rel="noopener">播放</a><a class="miniact" href="${url}" download="job-${j.id.slice(0,8)}.mp4">下载</a><button class="miniact" onclick="openFolder('${j.id}')">文件夹</button><a class="miniact" href="/api/reports/${j.id}?product_id=${pid}" target="_blank" rel="noopener">报告</a>${fbtns}</span></div></div></article>`}
 async function openFolder(jid){try{const r=await api(`/api/products/${state.product.id}/open-folder`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({job_id:jid})});
   toast(r.opened?'已打开文件夹：'+r.path:'文件夹：'+r.path)}catch(e){toast(e.message,'warn')}}
 let liveBusy=false,reloadAt=0,idxDirty=true,idxAt=0;
