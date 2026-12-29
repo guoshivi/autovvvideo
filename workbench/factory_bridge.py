@@ -208,6 +208,7 @@ def has_post_render_flags(settings: Dict[str, Any]) -> bool:
         or settings.get("factory_score_enabled")
         or settings.get("factory_trim_silence")
         or settings.get("factory_smart_shots")
+        or settings.get("factory_jianying_draft")
     )
 
 
@@ -254,6 +255,7 @@ def run_post_render(
         "score": bool(s.get("factory_score_enabled")),
         "trim_silence": bool(s.get("factory_trim_silence")),
         "smart_shots": bool(s.get("factory_smart_shots")),
+        "jianying_draft": bool(s.get("factory_jianying_draft")),
         "auto_random": bool(s.get("factory_auto_random")),
     }
     seed_hint = f"{job_id}|{job.get('variant', 0)}|{job.get('selection_rank', 0)}"
@@ -303,6 +305,8 @@ def run_post_render(
         str(Path(final_mp4).resolve()),
         "--out-dir",
         str(out_dir.resolve()),
+        "--template",
+        str(s.get("factory_template") or "sentence"),
         "--style",
         chosen_style,
         "--accent",
@@ -333,6 +337,8 @@ def run_post_render(
         cmd.append("--trim-silence")
     if flags["smart_shots"]:
         cmd.append("--smart-shots")
+    if flags["jianying_draft"]:
+        cmd.append("--jianying-draft")
 
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -434,6 +440,8 @@ def public_summary(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "strengths": sc.get("strengths"),
             "weaknesses": sc.get("weaknesses"),
         }
+    if isinstance(outputs.get("jianying"), dict) and outputs["jianying"].get("path"):
+        out["has_jianying"] = True
     return out
 
 
@@ -450,6 +458,9 @@ def resolve_media(report: Dict[str, Any], kind: str) -> Tuple[Path, str]:
         ctype = "image/png"
     elif kind == "score":
         meta = outputs.get("score") or {}
+        ctype = "application/json; charset=utf-8"
+    elif kind == "jianying":
+        meta = outputs.get("jianying") or {}
         ctype = "application/json; charset=utf-8"
     else:
         raise KeyError("未知工坊产物类型")

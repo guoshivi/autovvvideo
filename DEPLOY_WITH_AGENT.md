@@ -22,7 +22,7 @@
    - 若目录已存在，先检查 `git status` 和现有 `workbench.config.json` / `data/` / `models/`，**绝对不要删除或覆盖**。
    - 克隆命令：
      ```bash
-     git clone -b feat/factory-integration https://github.com/guoshivi/autovvvideo.git
+     git clone https://github.com/guoshivi/autovvvideo.git
      git clone https://github.com/guoshivi/ai-video-factory.git
      ```
 
