@@ -14,7 +14,8 @@ Two mechanisms keep films from re-using the same shots:
 
 import hashlib
 import math
-from .pacing import estimate_slot_seconds,voice_slot_seconds,sentence_slot_seconds
+from . import music as _music
+from .pacing import estimate_slot_seconds,voice_slot_seconds,sentence_slot_seconds,snap_slot,beat_seconds
 
 def _key(c):
     return (c.get('path'), float(c.get('start') or 0))
@@ -92,12 +93,14 @@ def prefix_plan(mapping, lines, settings, voices=None, seconds=15):
     """
     selector=VariantSelector(0,int(settings.get('shot_reuse') or 0))
     elapsed=0;out=[]
+    beat=beat_seconds(_music.bpm_for(settings.get('bgm_path'))) if settings.get('beat_sync') else 0.0
     for i,(line,row) in enumerate(zip(lines,mapping)):
         if elapsed>=seconds:break
         gap=settings.get('sentence_gap_seconds')
         if voices and i<len(voices):want=voice_slot_seconds(float(voices[i])/24000) if gap is None else sentence_slot_seconds(float(voices[i])/24000,gap,is_last=i==len(lines)-1)
         elif settings.get('voice'):want=estimate_slot_seconds(len(line),4.0*float(settings.get('speed') or 1)) if gap is None else sentence_slot_seconds(len(line)/(4.0*float(settings.get('speed') or 1)),gap,is_last=i==len(lines)-1)
         else:want=max(2.0,min(8,max(1.8,len(line)/5)))
+        if beat:want=snap_slot(elapsed,want,beat,is_last=i==len(lines)-1)
         remaining=math.ceil(want*30);picker=selector.new_sentence(row)
         while remaining>0 and elapsed<seconds and row:
             c=selector.pick(picker)

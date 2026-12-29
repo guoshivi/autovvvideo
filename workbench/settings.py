@@ -7,6 +7,8 @@ from .voice_engines import DOUBAO_VOICE_RE as _DOUBAO_VOICE_RE
 from .pronunciation import normalize_rules
 from .subtitles import SUBTITLE_STYLES
 from .flower_text import STYLES as FLOWER_STYLES
+from .motion import PRESETS as MOTION_PRESETS
+from . import packs as _packs
 
 _DEDUP={'off','light','double'}
 _SPEAKERS={'Serena','Vivian','Uncle_Fu','Ryan','Aiden','Ono_Anna','Sohee','Eric','Dylan'}
@@ -14,7 +16,9 @@ _VOICE_ENGINES={'vox','doubao'}
 _VOX_VOICES={'natural_female','bright_female','calm_male','story_female'}
 _COVER_MODES={'auto','frame','file'}
 _CARD_KINDS={'image','video'}
-_VISUAL_FILTERS={'original','clear','warm','cinema'}
+# Whatever the pack directory holds, plus 'original'. Adding an effect is
+# adding a JSON file; no code change and no list to keep in sync.
+_VISUAL_FILTERS={'original'} | {item['id'] for item in _packs.effects()}
 
 def _check_card(v,label):
     if not isinstance(v,dict): raise ValueError(f'{label}设置无效')
@@ -27,6 +31,14 @@ def _check_card(v,label):
     if not 0.5<=float(sec)<=30: raise ValueError(f'{label}时长需在 0.5–30 秒')
     sha=v.get('sha256')
     if sha is not None and (not isinstance(sha,str) or len(sha)!=64): raise ValueError(f'{label}指纹无效')
+
+def _check_motion(v):
+    if not isinstance(v,dict):raise ValueError('动效设置无效')
+    if set(v)-{'sticker','flower'}:raise ValueError('动效设置含未知字段')
+    for label,row in v.items():
+        if not isinstance(row,dict):raise ValueError(f'动效 {label} 设置无效')
+        if set(row)-{'preset'}:raise ValueError(f'动效 {label} 设置含未知字段')
+        if row.get('preset') not in MOTION_PRESETS:raise ValueError(f'动效 {label} 需为 ' + '/'.join(MOTION_PRESETS))
 
 def _check_cover(v):
     if not isinstance(v,dict): raise ValueError('封面设置无效')
@@ -45,7 +57,7 @@ def _check_cover(v):
 
 @dataclass(frozen=True)
 class ProductionSettings:
-    voice:bool=False;speaker:str='Serena';voice_engine:str='vox';vox_voice:str='natural_female';doubao_voice:str='zh_female_vv_uranus_bigtts';subtitles:bool=True;subtitle_size:int=54;subtitle_bottom:int=380;subtitle_border:int=3;subtitle_style:str='classic';highlight_source:str='ai';subtitle_highlight:bool=True;sticker_enabled:bool=True;sfx_enabled:bool=True;flower_enabled:bool=True;flower_style:str='auto';flower_density:str='high';bgm:bool=False;bgm_path:str='';bgm_volume:float=0.20;dedup:str='off';beauty:bool=False;beauty_strength:float=0.25;visual_filter:str='original';visual_filter_strength:float=0.35;speed:float=1.0;sentence_gap_seconds:Optional[float]=None;target_seconds:int=0;shot_reuse:int=1;cover:Optional[dict]=None;intro:Optional[dict]=None;outro:Optional[dict]=None;width:int=1080;height:int=1920;fps:int=30;codec:str='h264';logo_enabled:bool=False;logo_path:str='';logo_sha256:str='';logo_pos:str='tr';logo_scale:float=0.16;logo_opacity:float=0.9;watermark_enabled:bool=False;watermark_text:str='';watermark_pos:str='br';watermark_size:int=36;watermark_opacity:float=0.6;voice_volume:float=1.0;pronunciations:Optional[list]=None;subtitle_overrides:Optional[list]=None;overlay_enabled:bool=False;overlay_images:Optional[list]=None
+    voice:bool=False;speaker:str='Serena';voice_engine:str='vox';vox_voice:str='natural_female';doubao_voice:str='zh_female_vv_uranus_bigtts';subtitles:bool=True;subtitle_size:int=54;subtitle_bottom:int=380;subtitle_border:int=3;subtitle_style:str='classic';highlight_source:str='ai';subtitle_highlight:bool=True;sticker_enabled:bool=True;sfx_enabled:bool=True;flower_enabled:bool=True;flower_style:str='auto';flower_density:str='high';bgm:bool=False;bgm_path:str='';bgm_volume:float=0.20;dedup:str='off';beauty:bool=False;beauty_strength:float=0.25;visual_filter:str='original';visual_filter_strength:float=0.35;speed:float=1.0;sentence_gap_seconds:Optional[float]=None;target_seconds:int=0;shot_reuse:int=1;cover:Optional[dict]=None;intro:Optional[dict]=None;outro:Optional[dict]=None;width:int=1080;height:int=1920;fps:int=30;codec:str='h264';logo_enabled:bool=False;logo_path:str='';logo_sha256:str='';logo_pos:str='tr';logo_scale:float=0.16;logo_opacity:float=0.9;watermark_enabled:bool=False;watermark_text:str='';watermark_pos:str='br';watermark_size:int=36;watermark_opacity:float=0.6;voice_volume:float=1.0;pronunciations:Optional[list]=None;subtitle_overrides:Optional[list]=None;overlay_enabled:bool=False;overlay_images:Optional[list]=None;motion:Optional[dict]=None;beat_sync:bool=False
     @classmethod
     def from_dict(cls,d):
         if set(d)-set(cls.__dataclass_fields__):raise ValueError('unknown production setting')
@@ -64,7 +76,7 @@ class ProductionSettings:
         if not isinstance(self.doubao_voice,str) or not _DOUBAO_VOICE_RE.match(self.doubao_voice.strip()):raise ValueError('doubao_voice must be a Doubao speaker id')
         if self.bgm and (not self.bgm_path or not Path(self.bgm_path).is_file()):raise ValueError('BGM 文件不存在')
         if self.dedup not in _DEDUP:raise ValueError('dedup must be off/light/double')
-        if self.visual_filter not in _VISUAL_FILTERS:raise ValueError('visual_filter must be original/clear/warm/cinema')
+        if self.visual_filter not in _VISUAL_FILTERS:raise ValueError('visual_filter 需为 original 或效果包之一：'+','.join(sorted(_VISUAL_FILTERS)))
         for k in ('beauty_strength','visual_filter_strength'):
             v=getattr(self,k)
             if type(v) not in (int,float) or not 0<=float(v)<=1:raise ValueError(f'{k}范围需为 0–1')
@@ -124,6 +136,7 @@ class ProductionSettings:
                 if not 0.05<=float(row['scale'])<=0.40:raise ValueError('叠加图片大小需在 5%–40%')
                 sha=row.get('sha256')
                 if sha and (not isinstance(sha,str) or len(sha)!=64):raise ValueError('叠加图片指纹无效')
+        if self.motion is not None:_check_motion(self.motion)
         if self.cover is not None:_check_cover(self.cover)
         if self.intro is not None:_check_card(self.intro,'片头')
         if self.outro is not None:_check_card(self.outro,'片尾')

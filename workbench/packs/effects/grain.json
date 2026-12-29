@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "kind": "filter",
+  "id": "grain",
+  "name": "颗粒",
+  "category": "质感",
+  "order": 20,
+  "description": "静态均匀噪点（不带 t 标志，所以每帧同一张噪点图，可复现）",
+  "template": "noise=alls={alls}:allf=u",
+  "params": {
+    "alls": {
+      "base": 0.0,
+      "slope": 20.0,
+      "min": 0.0,
+      "max": 20.0
+    }
+  }
+}
