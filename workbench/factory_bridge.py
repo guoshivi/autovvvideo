@@ -206,6 +206,8 @@ def has_post_render_flags(settings: Dict[str, Any]) -> bool:
         settings.get("factory_remotion_enabled")
         or settings.get("factory_cover_3x4")
         or settings.get("factory_score_enabled")
+        or settings.get("factory_trim_silence")
+        or settings.get("factory_smart_shots")
     )
 
 
@@ -250,6 +252,8 @@ def run_post_render(
         "cover_3x4": bool(s.get("factory_cover_3x4")),
         "ducking": bool(s.get("factory_ducking_enabled")),
         "score": bool(s.get("factory_score_enabled")),
+        "trim_silence": bool(s.get("factory_trim_silence")),
+        "smart_shots": bool(s.get("factory_smart_shots")),
         "auto_random": bool(s.get("factory_auto_random")),
     }
     seed_hint = f"{job_id}|{job.get('variant', 0)}|{job.get('selection_rank', 0)}"
@@ -325,6 +329,10 @@ def run_post_render(
         cmd.append("--ducking")
     if flags["score"]:
         cmd.append("--score")
+    if flags["trim_silence"]:
+        cmd.append("--trim-silence")
+    if flags["smart_shots"]:
+        cmd.append("--smart-shots")
 
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
