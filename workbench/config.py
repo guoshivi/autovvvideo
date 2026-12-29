@@ -21,6 +21,9 @@ class RuntimeConfig:
     doubao_tts_endpoint:str='https://openspeech.bytedance.com/api/v3/tts/unidirectional'
     doubao_tts_api_key:str='';doubao_tts_app_id:str='';doubao_tts_access_key:str=''
     doubao_tts_resource_id:str='seed-tts-2.0';doubao_tts_voice:str='zh_female_vv_uranus_bigtts'
+    # 可选整合：ai-video-factory（Remotion 4 / 3:4 封面 / 侧链闪避 / 6维打分）。
+    # 留空时自动探测同级 ../ai-video-factory；未安装完全不影响 autovvvideo 独立运行。
+    factory_root:str='';factory_python:str=''
     @classmethod
     def from_dict(cls,d):
         unknown=set(d)-set(cls.__dataclass_fields__)
@@ -42,7 +45,7 @@ class RuntimeConfig:
         except ValueError as e:raise ConfigError(str(e)) from None
         if self.ai_api_key and not isinstance(self.ai_api_key,str):raise ConfigError('ai_api_key must be a string')
         if not isinstance(self.ai_model,str) or not self.ai_model:raise ConfigError('ai_model must be a nonempty string')
-        for k in ('voxcpm_python','voxcpm_model','voxcpm_cache','filters_python'):
+        for k in ('voxcpm_python','voxcpm_model','voxcpm_cache','filters_python','factory_root','factory_python'):
             if not isinstance(getattr(self,k),str):raise ConfigError(f'{k} must be a string')
         for k in ('doubao_tts_api_key','doubao_tts_app_id','doubao_tts_access_key','doubao_tts_resource_id','doubao_tts_voice'):
             if not isinstance(getattr(self,k),str):raise ConfigError(f'{k} must be a string')

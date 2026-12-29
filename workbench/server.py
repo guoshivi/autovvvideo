@@ -4,6 +4,7 @@ from pathlib import Path
 import json, mimetypes, os, hashlib, time, tempfile
 from email.message import Message
 from contextlib import ExitStack
+from . import packs, motion, wrap
 from .media import range_response,sha256
 from .browser import BrowserError
 from . import music, flower_text
@@ -173,6 +174,45 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     tail=Path(str(r)).name or str(r).rstrip('/\\')
                     roots.append({'id':i,'name':tail,'path':str(r)})
                 return self._json(roots)
+            if u.path=='/api/capabilities':
+                # What this build can actually do: the effect directory and the
+                # motion presets, so the page never hardcodes a list that the
+                # backend has already outgrown.
+                self._json({'effects':packs.slot_menu(),'motion_presets':list(motion.PRESETS),
+                            'merge_overlays':wrap.enabled(),'factory':svc.factory_status()});return
+            if u.path=='/api/factory-status':
+                return self._json(svc.factory_status())
+            if u.path.startswith('/api/factory-preview/'):
+                import re
+                name=u.path.rsplit('/',1)[-1]
+                if not name.endswith('.jpg'):name+='.jpg'
+                if not re.fullmatch(r'[a-z0-9_]+\.jpg',name):self.send_error(404);return
+                fst=svc.factory_status()
+                if not fst.get('root'):self.send_error(404);return
+                fp=Path(fst['root'])/'studio_assets'/'style_previews'/name
+                if not fp.is_file():self.send_error(404);return
+                raw=fp.read_bytes();self.send_response(200);self.send_header('Content-Type','image/jpeg');self.send_header('Cache-Control','public, max-age=86400');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw);return
+            if u.path.startswith('/api/factory-media/'):
+                parts=u.path.strip('/').split('/')
+                if len(parts)!=4:raise KeyError('invalid factory media path')
+                jid,kind=parts[2],parts[3]
+                j=svc.queue.get(jid)
+                if not q.get('product_id') or j['product_id']!=q['product_id'][0]:raise PermissionError('商品范围不匹配')
+                if j['status']!='done' or not j.get('report'):raise PermissionError('任务未完成或产物不可用')
+                p,ctype=svc.factory_media(jid,kind)
+                raw=p.read_bytes();total=len(raw);rh=self.headers.get('Range');status=200;start=0;end=total-1;n=total
+                if rh and kind=='video':
+                    import re
+                    m=re.fullmatch(r'bytes=(\d*)-(\d*)',rh.strip())
+                    if not m:raise ValueError('invalid Range')
+                    a,b=m.groups();start=int(a) if a else max(0,total-int(b or 0));end=int(b) if a and b else total-1
+                    if start<0 or start>end or end>=total:
+                        self._response_started=True;self.send_response(416);self.send_header('Content-Range',f'bytes */{total}');self.end_headers();return
+                    status=206;n=end-start+1
+                self._response_started=True;self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(n))
+                if kind=='video':self.send_header('Accept-Ranges','bytes')
+                if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{total}')
+                self.end_headers();self.wfile.write(raw[start:end+1]);return
             if u.path=='/api/ai-settings':return self._json(svc.ai_settings())
             if u.path=='/api/stickers':
                 self._json([{'id':k,'meaning':v} for k,v in ICON_MEANINGS.items()]);return

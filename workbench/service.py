@@ -9,6 +9,7 @@ from .copy_tools import clean_punctuation, parse_script_variants
 from .timing import estimate_timing
 from .indexer import Indexer,ProductionEmbedder,collect_source_fingerprints,expected_files_unchanged
 from .renderer import render_job,export_numbered
+from . import factory_bridge
 from . import highlight_ai, packaging
 from .subtitles import is_ass_style
 from .selection import spread_candidates
@@ -251,7 +252,15 @@ class WorkbenchService:
             if isinstance(art,dict) and 'bytes' in art:out['bytes']=art.get('bytes')
             try:out['finished_at']=os.path.getmtime(j['output'])
             except Exception:out['finished_at']=j.get('created_at')
+            fsum=factory_bridge.public_summary(rep)
+            if fsum is not None:out['factory']=fsum
         return out
+    def factory_status(self):
+        return factory_bridge.status(self.cfg)
+    def factory_media(self,jid,kind):
+        j=self.queue.get(jid)
+        if j.get('status')!='done' or not j.get('report'):raise KeyError(jid)
+        return factory_bridge.resolve_media(j['report'],kind)
     def select(self,pid,role,root_id,token):
         p=self.store.get_product(pid)
         if p['archived']:raise ServiceError('archived product')
@@ -1206,6 +1215,14 @@ class WorkbenchService:
             worker=Path(self.cfg.project_src)/'workbench'/{'vox':'voxcpm_worker.py','doubao':'doubao_tts_worker.py'}.get(engine,'tts_worker.py')
             voice_label={'vox':x['settings'].get('vox_voice'),'doubao':x['settings'].get('doubao_voice')}.get(engine, x['settings'].get('speaker'))
             report['voice_calibration']={'input_sha256':j['input_sha256'],'worker_sha256':sha256(worker),'engine':engine,'voice':voice_label,'speed':speed,'voices':copy.deepcopy(receipt['voices'])}
+        if factory_bridge.has_post_render_flags(x.get('settings') or {}):
+            self.queue.update(jid,stage='factory',progress=78)
+            recent_combos=[]
+            for old in sorted(self.queue.all(j['product_id']),key=lambda z:z.get('created_at') or 0):
+                rf=((old.get('report') or {}).get('factory') or {})
+                if rf.get('style') and rf.get('accent'):
+                    recent_combos.append((str(rf['style']),str(rf['accent'])))
+            report['factory']=factory_bridge.run_post_render(self.cfg,x,d,final,report,product_name=str(p.get('name') or ''),cancel=cancel,job_id=jid,recent_combos=recent_combos)
         if cancel():raise Cancelled('render/cancel before export')
         self.queue.update(jid,stage='export',progress=85)
         lexical_under(x['output']['path'], x['output']['path'])

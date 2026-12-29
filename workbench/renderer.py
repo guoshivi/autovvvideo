@@ -7,11 +7,13 @@ from .verify import verify_media,read_wav,VerificationFailure
 from .process import run_owned,Cancelled
 from .browser import reject_links,overlaps
 from .selection import VariantSelector,shot_usage
-from .pacing import SENTENCE_GAP_SECONDS,voice_slot_seconds,sentence_slot_seconds
+from .pacing import SENTENCE_GAP_SECONDS,voice_slot_seconds,sentence_slot_seconds,snap_slot,beat_seconds
+from . import music
 from reference.core.videopipe.caption import drawtext_filter,wrap_caption
-from .filters import ffmpeg_filter
+from . import packs
 from .subtitles import build_ass,is_ass_style
 from . import flower_text
+from . import wrap
 
 PHASE_PREFIXES=(0,64,128,192,256,384,512,640,768,896)
 MIX_SOFT_START=0.79  # soft-knee start (linear), below MIX_CEILING
@@ -65,7 +67,7 @@ def _filter(settings,caption_file,font_file,ass_file=None,width=1080,height=1920
         # crop plus restrained colour shift creates a distinct render without
         # horizontal/vertical flips or a 180° rotation.
         vf+=f',scale={width+22}:{height+40},crop={width}:{height},eq=contrast=1.025:saturation=1.03'
-    visual=ffmpeg_filter(settings.get('visual_filter','original'),settings.get('visual_filter_strength',.35))
+    visual=packs.render_filter(settings.get('visual_filter','original'),settings.get('visual_filter_strength',.35)) if (settings.get('visual_filter') or 'original')!='original' else ''
     if visual:vf+=','+visual
     caption=_caption_vf(settings,caption_file,ass_file,font_file)
     if caption:vf+=','+caption
@@ -130,6 +132,9 @@ def render_video(job,config,jobdir,cancel=None,progress=None,_voice_binding=None
     selector=VariantSelector(0 if job.get('selection_context') else job.get('variant',0),int(s.get('shot_reuse') or 0))
     clips=[];timeline=[];total_frames=0;voice_wavs=[];beauty_reports=[]
     intro=s.get('intro');outro=s.get('outro')
+    # Beat sync only needs a tempo; an unknown or silent track leaves every cut
+    # exactly where the sentence put it.
+    beat=beat_seconds(music.bpm_for(s.get('bgm_path'))) if s.get('beat_sync') else 0.0
     if intro:
         card,intro_frames=_build_card(config,d,'intro',intro,cancel,W,H)
         clips.append(card);total_frames+=intro_frames
@@ -146,7 +151,15 @@ def render_video(job,config,jobdir,cancel=None,progress=None,_voice_binding=None
             gap=s.get('sentence_gap_seconds')
             want=voice_slot_seconds(len(vpcm)/24000) if gap is None else sentence_slot_seconds(len(vpcm)/24000,gap,is_last=i==len(lines)-1)
         else:want=max(2.0,min(8,max(1.8,len(line)/5)))
-        frames=math.ceil(want*30);required=frames/30;cap=None
+        if beat:want=snap_slot(total_frames/30,want,beat,is_last=i==len(lines)-1)
+        if beat:
+            # The cut is only as exact as the frame it lands on, so round to the
+            # nearest frame instead of always rounding up -- and never below the
+            # voice plus its guard margin.
+            floor_frames=math.ceil((len(vpcm)/24000+0.075)*30) if wav else 1
+            frames=max(floor_frames,int(round(want*30)))
+        else:frames=math.ceil(want*30)
+        required=frames/30;cap=None
         disp=_display_line(s,line,i)
         if s['subtitles']:
             cap=d/f'cap_{i:03d}.txt';cap.write_text(wrap_caption(disp),encoding='utf8')
@@ -164,7 +177,10 @@ def render_video(job,config,jobdir,cancel=None,progress=None,_voice_binding=None
             sec=float(c['seconds']);start=float(c['start'])
             source_frames=min(remaining,max(1,math.floor(sec*30)))
             explicit_slice=bool(s.get('voice')) and s.get('sentence_gap_seconds') is not None and i<len(lines)-1
-            pad_frames=(remaining-source_frames) if explicit_slice and 0<remaining-source_frames<=3 else 0
+            # A beat-locked cut also has to be frame-exact, so the same
+            # tail-clone pad that the explicit-gap path uses is allowed here.
+            pad_ok=explicit_slice or bool(beat)
+            pad_frames=(remaining-source_frames) if pad_ok and 0<remaining-source_frames<=3 else 0
             nframes=source_frames+pad_frames;t=source_frames/30
             dest=d/f'cut_{i:03d}_{turn:03d}.mp4';vf=_filter(s,None if s.get('beauty') else (str(cap) if cap else None),(_local_font(config,d) if cap and not s.get('beauty') else None),ass if (ass and not s.get('beauty')) else None,W,H)
             if pad_frames:vf+=f',tpad=stop_mode=clone:stop={pad_frames}'
@@ -448,6 +464,26 @@ def _apply_brand(config,draft,settings,d,cancel,width=1080):
     return out
 
 
+def _apply_overlays(config,draft,job,timeline,settings,d,cancel,width=1080,height=1920):
+    """Draw stickers, flower text and brand -- in one encode pass when possible.
+
+    The sequential path below is what this replaced: each layer re-encoded the
+    whole draft, so three overlays cost three decode/encode cycles. wrap.plan()
+    builds the same three layers into a single filtergraph. Same strings, one
+    pass; WORKBENCH_MERGE_OVERLAYS=0 restores the old behaviour for an A/B.
+    """
+    if not wrap.enabled():
+        if job.get('stickers') and settings.get('sticker_enabled',True):draft=_apply_stickers(config,draft,job['stickers'],timeline,settings['subtitle_bottom'],d,cancel,width,height)
+        if job.get('flower') and settings.get('flower_enabled',True):draft=_apply_flower(config,draft,job['flower'],timeline,settings['subtitle_bottom'],d,cancel,width,height)
+        return _apply_brand(config,draft,settings,d,cancel,width)
+    layers=wrap.plan(job,settings,timeline,d,config,width,height)
+    if not layers:return draft
+    total=round(timeline[-1]['end']*30)
+    out=Path(d)/'draft-overlays.mp4'
+    _command(wrap.build(layers,draft,out,total,config.ffmpeg),d,config.max_stage_seconds,cancel)
+    if abs(_probe_duration(config.ffprobe,out)-timeline[-1]['end'])>1/30+.001:raise ValueError('render/overlays duration mismatch')
+    return out
+
 def _mix_sfx(master,sfx,timeline,stickers,voice_lens=None):
     if not sfx:return master
     at={int(s.get('line') or 0):s.get('at') for s in stickers or []}
@@ -493,9 +529,7 @@ def _mix_sfx(master,sfx,timeline,stickers,voice_lens=None):
 def render_job(job,config,jobdir,cancel=None,progress=None):
     d=Path(jobdir);bound=_bind_voice_sources(job,d);draft,timeline,voice_master,wavs,beauty_reports=render_video(job,config,d,cancel,progress,_voice_binding=bound,_return_beauty=True);s=job['settings'];W=int(s.get('width') or 1080);H=int(s.get('height') or 1920)
     receipts=[v[1] for v in bound];frozen_pcm=tuple(v[2] for v in bound)
-    if job.get('stickers') and s.get('sticker_enabled',True):draft=_apply_stickers(config,draft,job['stickers'],timeline,s['subtitle_bottom'],d,cancel,W,H)
-    if job.get('flower') and s.get('flower_enabled',True):draft=_apply_flower(config,draft,job['flower'],timeline,s['subtitle_bottom'],d,cancel,W,H)
-    draft=_apply_brand(config,draft,s,d,cancel,W)
+    draft=_apply_overlays(config,draft,job,timeline,s,d,cancel,W,H)
     sfx_on=bool(job.get('sfx')) and s.get('sfx_enabled',True)
     vgain=max(0.0,min(1.0,float(s.get('voice_volume',1.0))))
     mix_voice=voice_master*vgain if s['voice'] else voice_master
@@ -513,6 +547,12 @@ def render_job(job,config,jobdir,cancel=None,progress=None):
         bgm=Path(s['bgm_path']);reject_links(bgm)
         if sha256(bgm)!=job['bgm_sha256']:raise ValueError('render/BGM SHA changed')
         music=_bgm_master(config,d,bgm,len(master),s['bgm_volume'],cancel)
+        if s.get('factory_ducking_enabled') and s.get('voice'):
+            from .factory_bridge import duck_bgm
+            dfloor=max(0.05,min(0.90,float(s.get('factory_ducking_floor',0.28) or 0.28)))
+            music=duck_bgm(mix_voice,music,sr=24000,floor=dfloor)
+            mix_fit=mix_fit or {}
+            mix_fit['sidechain_ducking']={'floor':dfloor}
         master=master+music
         peak=float(np.max(np.abs(master)))
         if peak>MIX_PRE_CAP:
