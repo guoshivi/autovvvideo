@@ -182,6 +182,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                             'merge_overlays':wrap.enabled(),'factory':svc.factory_status()});return
             if u.path=='/api/factory-status':
                 return self._json(svc.factory_status())
+            if u.path.startswith('/api/factory-preview/'):
+                import re
+                name=u.path.rsplit('/',1)[-1]
+                if not name.endswith('.jpg'):name+='.jpg'
+                if not re.fullmatch(r'[a-z0-9_]+\.jpg',name):self.send_error(404);return
+                fst=svc.factory_status()
+                if not fst.get('root'):self.send_error(404);return
+                fp=Path(fst['root'])/'studio_assets'/'style_previews'/name
+                if not fp.is_file():self.send_error(404);return
+                raw=fp.read_bytes();self.send_response(200);self.send_header('Content-Type','image/jpeg');self.send_header('Cache-Control','public, max-age=86400');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw);return
             if u.path.startswith('/api/factory-media/'):
                 parts=u.path.strip('/').split('/')
                 if len(parts)!=4:raise KeyError('invalid factory media path')

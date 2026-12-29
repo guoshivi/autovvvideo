@@ -507,15 +507,34 @@ function factoryMeta(){
   const accents=(f.accents&&f.accents.length)?f.accents:[{id:'champagne_gold',name:'香槟暖金',primary:'#FFE033',paperBg:'#F4EFE6',paperAccent:'#9C5B32'}];
   return {f,styles,accents};
 }
+function pickFactoryStyle(id){
+  if(!state.product)return;
+  const sel=$('#factoryStyle');if(sel)sel.value=id;
+  if(id!=='auto'&&$('#factoryAutoRandom'))$('#factoryAutoRandom').checked=false;
+  syncFactoryPreview(id);
+  persistSettings();
+}
+function syncFactoryPreview(id){
+  const img=$('#factoryStylePrev'),lbl=$('#factoryStylePrevLbl');
+  if(!img)return;
+  if(!id||id==='auto'){img.hidden=true;if(lbl)lbl.textContent='随机';}
+  else{img.src='/api/factory-preview/'+encodeURIComponent(id)+'.jpg';img.hidden=false;if(lbl){const so=factoryMeta().styles.find(x=>x.id===id);lbl.textContent=so?so.name:id;}}
+  document.querySelectorAll('.fprevcard').forEach(c=>c.classList.toggle('on',c.dataset.style===id));
+}
 function onFactoryAutoRandomToggle(){
   const on=!!($('#factoryAutoRandom')&&$('#factoryAutoRandom').checked);
   if(on){
     if($('#factoryStyle'))$('#factoryStyle').value='auto';
     if($('#factoryAccent'))$('#factoryAccent').value='auto';
     document.querySelectorAll('.fswatch').forEach(b=>b.classList.remove('on'));
+    syncFactoryPreview('auto');
   }else{
     const {styles,accents}=factoryMeta();
-    if($('#factoryStyle')&&$('#factoryStyle').value==='auto')$('#factoryStyle').value=styles[0]?.id||'editorial';
+    const sid=styles[0]?.id||'editorial';
+    if($('#factoryStyle')&&$('#factoryStyle').value==='auto'){
+      $('#factoryStyle').value=sid;
+      syncFactoryPreview(sid);
+    }
     if($('#factoryAccent')&&$('#factoryAccent').value==='auto'){
       const id=accents[0]?.id||'champagne_gold';
       $('#factoryAccent').value=id;
@@ -545,6 +564,7 @@ function rollFactoryCombo(){
   if($('#factoryAutoRandom'))$('#factoryAutoRandom').checked=false;
   if(stEl&&s)stEl.value=s.id;
   if(acEl&&a)acEl.value=a.id;
+  syncFactoryPreview(s?.id);
   document.querySelectorAll('.fswatch').forEach(b=>b.classList.toggle('on',b.dataset.accent===a?.id));
   persistSettings();
   toast(`已随机切换：${s?.name||''} × ${a?.name||''}`,'ok');
@@ -566,6 +586,8 @@ function renderFactoryPanel(){
     const p=x.primary||'#FFE033',bg=x.paperBg||'#F4EFE6',ac=x.paperAccent||'#9C5B32';
     return `<button type="button" class="fswatch${s.factory_accent===x.id?' on':''}" data-accent="${esc(x.id)}" title="${esc(x.name)}" ${dis} onclick="pickFactoryAccent('${esc(x.id)}')" style="background:linear-gradient(135deg,${p} 0% 42%,${ac} 42% 76%,${bg} 76% 100%)"></button>`;
   }).join('');
+  const curStyleObj=styles.find(x=>x.id===s.factory_style);
+  const prevCards=styles.map(x=>`<button type="button" class="fprevcard${s.factory_style===x.id?' on':''}" data-style="${esc(x.id)}" ${dis} onclick="pickFactoryStyle('${esc(x.id)}')"><img loading="lazy" src="/api/factory-preview/${esc(x.id)}.jpg" alt="${esc(x.name)}" onerror="this.style.opacity='.2'"><span>${esc(x.name)}</span></button>`).join('');
   host.innerHTML=`<div class="factory-card">
     <div class="factory-head"><b>联动工坊 · 按需勾选</b><div class="fchips">${badge}</div></div>
     <p class="muted small" style="margin:4px 0 8px">支持 <b>${styles.length}</b> 套风格 × <b>${accents.length}</b> 套配色（${styles.length*accents.length} 种组合）；不勾选时完全走原生 FFmpeg 管线。</p>
@@ -573,15 +595,22 @@ function renderFactoryPanel(){
     <label class="factory-opt"><input id="factoryRemotion" type="checkbox" ${s.factory_remotion_enabled?'checked':''} ${dis} onchange="persistSettings()"><span><b>Remotion 高级渲染版</b><small class="muted">复用本机选镜与 Vox/豆包配音，额外渲染转场+卡点字幕成片</small></span></label>
     <label class="factory-opt factory-opt-auto"><input id="factoryAutoRandom" type="checkbox" ${s.factory_auto_random?'checked':''} ${dis} onchange="onFactoryAutoRandomToggle()"><span><b>每次出片自动随机模板与配色</b><small class="muted">批量出片自动跨版本去重，避免重复风格与色板</small></span></label>
     <div class="factory-sub">
-      <label>风格（${styles.length} 套）<select id="factoryStyle" ${dis} onchange="if(this.value!=='auto'&&$('#factoryAutoRandom'))$('#factoryAutoRandom').checked=false;persistSettings()">${styleOpts}</select></label>
+      <label>风格（${styles.length} 套）<select id="factoryStyle" ${dis} onchange="pickFactoryStyle(this.value)">${styleOpts}</select></label>
       <label>配色（${accents.length} 套）<select id="factoryAccent" ${dis} onchange="pickFactoryAccent(this.value)">${accentOpts}</select></label>
+    </div>
+    <div class="fprev-bar">
+      <img id="factoryStylePrev" ${s.factory_style==='auto'?'hidden':`src="/api/factory-preview/${esc(s.factory_style||'editorial')}.jpg"`} alt="" onerror="this.hidden=true">
+      <div class="fprev-meta"><span class="small">当前风格：<b id="factoryStylePrevLbl">${s.factory_style==='auto'?'随机':esc(curStyleObj?curStyleObj.name:s.factory_style)}</b></span><button type="button" class="secondary small" ${dis} onclick="rollFactoryCombo()">🎲 随机搭配</button></div>
     </div>
     <div class="fswatch-wrap">
       <div class="fswatch-grid">${swatches}</div>
-      <button type="button" class="secondary small" ${dis} onclick="rollFactoryCombo()">🎲 随机</button>
     </div>
+    <details class="factory-custom">
+      <summary>展开 ${styles.length} 套风格缩略图预览墙</summary>
+      <div class="fprev-grid">${prevCards}</div>
+    </details>
     <label class="factory-opt"><input id="factoryCover" type="checkbox" ${s.factory_cover_3x4?'checked':''} ${dis} onchange="persistSettings()"><span><b>生成 3:4 高点击封面</b><small class="muted">额外输出 1242×1660 PNG（小红书 / 抖音适用）</small></span></label>
-    <label class="factory-opt"><input id="factoryScore" type="checkbox" ${s.factory_score_enabled?'checked':''} ${dis} onchange="persistSettings()"><span><b>6 维度自动打分</b><small class="muted">出片后调用 score_video.py 生成 100 分制质检报告</small></span></label>
+    <label class="factory-opt"><input id="factoryScore" type="checkbox" ${s.factory_score_enabled?'checked':''} ${dis} onchange="persistSettings()"><span><b>6 维度自动打分</b><small class="muted">出片后调用 score_video.py 生成实测 100 分制质检报告</small></span></label>
     <details class="factory-custom">
       <summary>高级自定义（文案 / 闪避 / 转场 / 输出目录）</summary>
       <div class="factory-cgrid">
@@ -595,7 +624,7 @@ function renderFactoryPanel(){
         <label>工坊产物另存目录（可选）<input id="factoryOutputDir" type="text" maxlength="260" placeholder="留空仅存在任务目录，可填如 D:\\成片\\工坊" value="${esc(s.factory_output_dir||'')}" ${dis} onchange="persistSettings()"></label>
       </div>
     </details>
-    ${f.root?`<div class="muted small" style="margin-top:4px;word-break:break-all">工坊目录：${esc(f.root)}</div>`:''}
+    ${f.root?`<div class="muted small" style="margin-top:4px;word-break:break-all">工坊目录：${esc(f.root)} · <a href="http://${esc(location.hostname)}:8788" target="_blank" rel="noopener">打开独立工坊 (8788)</a></div>`:''}
   </div>`;
 }
 function syncSentenceGapUI(){const voice=$('#voice'),mode=$('#sentenceGapMode'),input=$('#sentenceGap');const muted=!!voice&&!voice.checked;const auto=!mode||mode.value==='auto';if(mode)mode.disabled=muted;if(input){input.disabled=muted||auto;if(auto)input.value=''}}

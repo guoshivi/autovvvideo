@@ -425,3 +425,11 @@ label.setting:has(#subStyle),label.setting:has(#flowerStyle){display:none!import
 .factory-cgrid input[type=text],.factory-cgrid input[type=number]{width:100%;padding:6px 8px;border:1px solid #d0d5dd;border-radius:7px;font-size:12px;background:#fff}
 .factory-row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .ftag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe;margin-left:4px}
+.fprev-bar{display:flex;align-items:center;gap:10px;padding:4px 0 4px 26px}
+.fprev-bar img{width:46px;height:82px;border-radius:7px;object-fit:cover;border:1px solid #d0d5dd;background:#111;flex:0 0 auto}
+.fprev-meta{display:flex;flex:1;align-items:center;justify-content:space-between;gap:8px}
+.fprev-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px;max-height:290px;overflow-y:auto}
+.fprevcard{display:flex;flex-direction:column;padding:0;border:2px solid transparent;border-radius:8px;overflow:hidden;background:#fff;cursor:pointer;box-shadow:0 1px 2px rgba(16,24,40,.08)}
+.fprevcard.on{border-color:#2563eb}
+.fprevcard img{width:100%;aspect-ratio:9/16;object-fit:cover;background:#111}
+.fprevcard span{font-size:10.5px;padding:3px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#344054}
